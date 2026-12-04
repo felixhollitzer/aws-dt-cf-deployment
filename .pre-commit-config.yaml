@@ -11,7 +11,7 @@ repos:
   - repo: local
     hooks:
       - id: embed-files
-        name: template.yaml contains the current files/ (run make build)
+        name: template.yaml contains the current files/ (run ./dt build)
         entry: scripts/embed-files.sh --check template.yaml
         language: script
         files: ^(template\.yaml|files/.*)$

@@ -1,0 +1,5 @@
+# The scripts run in bash (on Windows in Git Bash), and files/ is embedded into template.yaml for a
+# Linux instance: keep LF line endings in every checkout, also with core.autocrlf=true on Windows.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.png binary

@@ -1,7 +1,7 @@
-# Downloaded certificates (make cert); public, but per environment and short-lived
+# Downloaded certificates (./dt cert); public, but per environment and short-lived
 certs/
 
-# Local parameter files (make up PARAMS=...); params.example.json is the template
+# Local parameter files (./dt up PARAMS=...); params.example.json is the template
 params.local.json
 *.local.json
 

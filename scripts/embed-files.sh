@@ -86,7 +86,7 @@ if [ "$check" -eq 1 ]; then
   if cmp -s "$norm_a" "$norm_b"; then
     echo "embed-files: $template contains the current files/"
   else
-    echo "embed-files: $template is out of date with files/; run 'make build'" >&2
+    echo "embed-files: $template is out of date with files/; run './dt build'" >&2
     exit 1
   fi
 elif cmp -s "$template" "$built"; then

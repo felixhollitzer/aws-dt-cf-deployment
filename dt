@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
-# Implements the Makefile targets (see `make help`). Settings come from the environment; the Makefile
-# exports its variables: ENV, TTL, CIDRS, USERS, CI_KEY, INSTANCE_TYPE, VOLUME_GB, PARAMS, OWNER,
-# DEBUG, NAME, REGION.
+# Throwaway Dependency-Track test environments: one CloudFormation stack (dt-test-<ENV>) each.
+#
+#   ./dt <command> [KEY=VALUE ...]      for example: ./dt up ENV=alice CIDRS=203.0.113.0/24
+#
+# `./dt help` lists the commands and settings. Settings come from the arguments only, never from
+# environment variables, so an ENV or REGION variable in your shell has no effect. AWS credentials
+# come from the usual AWS CLI settings (profile, SSO or environment variables).
 #
 # Nothing secret is written to disk: admin/user/ci-key print the value from Secrets Manager to stdout.
-# Works with bash 3.2 (macOS) and AWS CLI v2.
+# Works with bash 3.2 or later and AWS CLI v2: macOS, Linux, and Windows with Git Bash (dt.cmd starts
+# it from PowerShell or cmd) or WSL.
 set -euo pipefail
+export AWS_PAGER=""
 
-REGION=${REGION:-eu-central-1}
-ENV=${ENV:-}
-HERE=$(cd "$(dirname "$0")" && pwd)
-ROOT=$(dirname "$HERE")
+ROOT=$(cd "$(dirname "$0")" && pwd)
+SCRIPTS=$ROOT/scripts
 TEMPLATE=$ROOT/template.yaml
+SETTINGS="ENV CIDRS TTL USERS CI_KEY INSTANCE_TYPE VOLUME_GB PARAMS DEBUG OWNER NAME REGION DRY_RUN GRACE_HOURS"
 STACK=""
 STATUS=""
 STACK_ID=""
@@ -21,10 +26,42 @@ die() {
   exit 1
 }
 warn() { printf 'warning: %s\n' "$*" >&2; }
-aws_() { aws --region "$REGION" "$@"; }
+# aws_ <args>: the AWS CLI in REGION, with carriage returns removed from its output (the Windows CLI
+# ends lines with CRLF; serial console output has them on every platform). In Git Bash, arguments
+# are passed unchanged: path conversion would turn /dt-test/... into C:/Program Files/Git/dt-test/...
+aws_() {
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' aws --region "$REGION" "$@" | tr -d '\r'
+}
+
+# aws_live <args>: like aws_, but straight to the terminal, so progress shows while it waits.
+aws_live() { MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' aws --region "$REGION" "$@"; }
+
+# native_path <path>: the path as the AWS CLI understands it (C:\... under Git Bash on Windows).
+native_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
+}
+
+# parse_settings [KEY=VALUE ...]: sets the variables named in SETTINGS; the others stay empty.
+parse_settings() {
+  local key arg
+  for key in $SETTINGS; do
+    printf -v "$key" '%s' ""
+  done
+  for arg in "$@"; do
+    [[ "$arg" == *=* ]] || die "unexpected argument '$arg': settings are KEY=VALUE, for example ENV=alice"
+    key=${arg%%=*}
+    case " $SETTINGS " in
+      *" $key "*) printf -v "$key" '%s' "${arg#*=}" ;;
+      *) die "unknown setting '$key' ('./dt help' lists them)" ;;
+    esac
+  done
+  REGION=${REGION:-eu-central-1}
+}
+
+template_size() { wc -c <"$TEMPLATE" | tr -d ' '; }
 
 need_env() {
-  [[ -n "$ENV" ]] || die "set ENV=<name>, for example: make $1 ENV=alice"
+  [[ -n "$ENV" ]] || die "set ENV=<name>, for example: ./dt $1 ENV=alice"
   local re='^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$'
   [[ "$ENV" =~ $re ]] || die "ENV='$ENV' is invalid: 1-24 lowercase letters, digits and hyphens"
   STACK=dt-test-$ENV
@@ -47,7 +84,7 @@ load_stack() {
 
 require_stack() {
   load_stack
-  [[ -n "$STATUS" ]] || die "$STACK does not exist (make list shows all environments)"
+  [[ -n "$STATUS" ]] || die "$STACK does not exist (./dt list shows all environments)"
 }
 
 # output <OutputKey>: prints the stack output, empty if it does not exist.
@@ -92,7 +129,7 @@ MANAGED_KEYS=" EnvName ExpiresAt PinnedAmiId "
 PARAM_KEYS=()
 PARAM_VALUES=()
 
-# set_param <key> <value>: later calls override earlier ones (make variables override PARAMS).
+# set_param <key> <value>: later calls override earlier ones (settings override PARAMS).
 set_param() {
   local i
   for ((i = 0; i < ${#PARAM_KEYS[@]}; i++)); do
@@ -130,7 +167,7 @@ read_params_file() {
     [[ "$line" =~ $skip ]] && continue
     [[ "$line" =~ $entry ]] || die "$file line $n: expected one \"Key=Value\" entry per line, as in params.example.json"
     case $MANAGED_KEYS in
-      *" ${BASH_REMATCH[1]} "*) die "$file line $n: ${BASH_REMATCH[1]} is set by make (use ENV= and TTL=)" ;;
+      *" ${BASH_REMATCH[1]} "*) die "$file line $n: ${BASH_REMATCH[1]} is set by ./dt (use ENV= and TTL=)" ;;
     esac
     set_param "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   done <"$file"
@@ -147,9 +184,9 @@ show_failure() {
   if [[ -n "$id" && "$id" != None ]]; then
     printf '\nEnd of the setup output, from the serial console of %s:\n' "$id" >&2
     aws_ ec2 get-console-output --latest --instance-id "$id" --query Output --output text 2>/dev/null |
-      tr -d '\r' | grep -E 'DT-SETUP-(FAILED|LOG)' | sed -E 's/^.*DT-SETUP-LOG /  /; s/^.*(DT-SETUP-FAILED)/  \1/' |
+      grep -E 'DT-SETUP-(FAILED|LOG)' | sed -E 's/^.*DT-SETUP-LOG /  /; s/^.*(DT-SETUP-FAILED)/  \1/' |
       tail -n 45 >&2 ||
-      echo "  (not available yet; see 'make console ENV=$ENV')" >&2
+      echo "  (not available yet; see './dt console ENV=$ENV')" >&2
   fi
   cat >&2 <<EOF
 
@@ -159,13 +196,13 @@ EOF
     cat >&2 <<EOF
 DEBUG=1: the stack was not rolled back. There is no shell access; the full serial console output
 (boot, cloud-init, the end of the setup output) is the only view into the instance:
-  make console ENV=$ENV
-  make down ENV=$ENV
+  ./dt console ENV=$ENV
+  ./dt down ENV=$ENV
 EOF
   else
     cat >&2 <<EOF
-The stack rolls back and deletes what it created. Run \`make down ENV=$ENV\` once the rollback has
-finished, then \`make up ... DEBUG=1\` to keep a failed instance for inspection.
+The stack rolls back and deletes what it created. Run \`./dt down ENV=$ENV\` once the rollback has
+finished, then \`./dt up ... DEBUG=1\` to keep a failed instance for inspection.
 EOF
   fi
 }
@@ -174,21 +211,21 @@ cmd_up() {
   local preview=${1:-0}
   need_env "$([[ "$preview" == 1 ]] && echo preview || echo up)"
   [[ -f "$TEMPLATE" ]] || die "missing $TEMPLATE"
-  "$HERE/embed-files.sh" --check "$TEMPLATE" >/dev/null ||
-    die "template.yaml does not contain the current files/; run 'make build'"
+  "$SCRIPTS/embed-files.sh" --check "$TEMPLATE" >/dev/null ||
+    die "template.yaml does not contain the current files/; run './dt build'"
   local size
-  size=$(wc -c <"$TEMPLATE" | tr -d ' ')
+  size=$(template_size)
   ((size < 51200)) || die "template.yaml has $size bytes; aws cloudformation deploy needs an S3 bucket above 51,200"
 
   local expires
-  expires=$("$HERE/expires-at.sh" "${TTL:-72}")
+  expires=$("$SCRIPTS/expires-at.sh" "${TTL:-72}")
 
   load_stack
   local mode=create
   case $STATUS in
     "" | REVIEW_IN_PROGRESS) mode=create ;;
     ROLLBACK_COMPLETE | ROLLBACK_FAILED | ROLLBACK_IN_PROGRESS | CREATE_FAILED | DELETE_*)
-      die "$STACK is in state $STATUS and cannot be updated; run 'make down ENV=$ENV' first" ;;
+      die "$STACK is in state $STATUS and cannot be updated; run './dt down ENV=$ENV' first" ;;
     *_IN_PROGRESS) die "$STACK is busy ($STATUS); try again when it has finished" ;;
     *) mode=update ;;
   esac
@@ -202,7 +239,7 @@ cmd_up() {
 
   local cidrs
   if cidrs=$(get_param AllowedCidrs); then
-    "$HERE/check-cidrs.sh" "$cidrs" >/dev/null || exit 1
+    "$SCRIPTS/check-cidrs.sh" "$cidrs" >/dev/null || exit 1
   elif [[ "$mode" == create ]]; then
     die "set CIDRS=<ip-range>[,...] (the ranges that may reach the environment), or AllowedCidrs in PARAMS"
   fi
@@ -231,8 +268,8 @@ cmd_up() {
     overrides+=("PinnedAmiId=$ami")
   fi
 
-  local owner=${OWNER:-${USER:-unknown}}
-  local args=(cloudformation deploy --template-file "$TEMPLATE" --stack-name "$STACK"
+  local owner=${OWNER:-${USER:-${USERNAME:-unknown}}}
+  local args=(cloudformation deploy --template-file "$(native_path "$TEMPLATE")" --stack-name "$STACK"
     --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND
     --parameter-overrides "${overrides[@]}"
     --tags project=dependency-track-test "environment=$ENV" "owner=$owner"
@@ -255,10 +292,10 @@ cmd_up() {
     aws_ cloudformation describe-change-set --change-set-name "$changeset" \
       --query 'Changes[].ResourceChange.[Action,LogicalResourceId,ResourceType,Replacement]' --output table
     cat <<EOF
-Not executed. Apply with \`make up\` and the same variables (it creates a fresh change set).
+Not executed. Apply with \`./dt up\` and the same settings (it creates a fresh change set).
 Discard:  aws cloudformation delete-change-set --region $REGION --change-set-name $changeset
 EOF
-    [[ "$mode" == create ]] && echo "The stack now exists in REVIEW_IN_PROGRESS without resources; \`make down ENV=$ENV\` removes it."
+    [[ "$mode" == create ]] && echo "The stack now exists in REVIEW_IN_PROGRESS without resources; \`./dt down ENV=$ENV\` removes it."
     return 0
   fi
 
@@ -268,7 +305,7 @@ EOF
   else
     echo "Updating $STACK (new expires-at $expires)."
   fi
-  if ! aws_ "${args[@]}"; then
+  if ! aws_live "${args[@]}"; then
     show_failure
     exit 1
   fi
@@ -279,7 +316,7 @@ EOF
     aws_ ec2 wait instance-running --instance-ids "$iid"
     echo "Running. Dependency-Track needs a few minutes after boot before it answers."
   elif [[ "$mode" == update && -n "$state" && "$state" != running ]]; then
-    warn "the instance is $state; check again with 'make info ENV=$ENV'"
+    warn "the instance is $state; check again with './dt info ENV=$ENV'"
   fi
 
   cat <<EOF
@@ -287,13 +324,13 @@ EOF
 Dependency-Track: $(output Url)
 Certificate SHA-256 fingerprint (compare before accepting the browser warning):
   $(fingerprint)
-Instance stops at: $expires (UTC); \`make down ENV=$ENV\` deletes everything.
+Instance stops at: $expires (UTC); \`./dt down ENV=$ENV\` deletes everything.
 
 Next steps:
-  make cert ENV=$ENV                 save the certificate to certs/$ENV.pem (curl --cacert, CI)
-  make admin ENV=$ENV                password of the break-glass user "admin"
-  make user ENV=$ENV NAME=<user>     initial password of a tester (change forced at first login)
-  make ci-key ENV=$ENV               API key of team "ci" (BOM upload)
+  ./dt cert ENV=$ENV                  save the certificate to certs/$ENV.pem (curl --cacert, CI)
+  ./dt admin ENV=$ENV                 password of the break-glass user "admin"
+  ./dt user ENV=$ENV NAME=<user>      initial password of a tester (change forced at first login)
+  ./dt ci-key ENV=$ENV                API key of team "ci" (BOM upload)
 EOF
 }
 
@@ -326,7 +363,7 @@ cmd_down() {
     aws_ cloudformation describe-stack-events --stack-name "$STACK_ID" --max-items 30 \
       --query "StackEvents[?ends_with(ResourceStatus, 'FAILED')].[Timestamp,LogicalResourceId,ResourceStatusReason]" \
       --output table >&2 || true
-    die "deleting $STACK failed; fix the cause above and run 'make down ENV=$ENV' again"
+    die "deleting $STACK failed; fix the cause above and run './dt down ENV=$ENV' again"
   fi
   purge_secrets
   if [[ -f "$ROOT/certs/$ENV.pem" ]]; then
@@ -374,7 +411,8 @@ cmd_cert() {
   fp=$(fingerprint)
   if command -v openssl >/dev/null 2>&1; then
     local local_fp
-    local_fp=$(openssl x509 -in "$tmp" -noout -fingerprint -sha256 | cut -d= -f2)
+    # From stdin and without CRs: Git Bash's openssl is a native Windows program.
+    local_fp=$(openssl x509 -noout -fingerprint -sha256 <"$tmp" | tr -d '\r' | cut -d= -f2)
     if [[ "$local_fp" != "$fp" ]]; then
       rm -f "$tmp"
       die "the certificate ($local_fp) does not match the published fingerprint ($fp); not saved"
@@ -396,7 +434,7 @@ cmd_admin() {
 
 cmd_user() {
   need_env user
-  [[ -n "${NAME:-}" ]] || die "set NAME=<username>, for example: make user ENV=$ENV NAME=alice"
+  [[ -n "${NAME:-}" ]] || die "set NAME=<username>, for example: ./dt user ENV=$ENV NAME=alice"
   local re='^[a-z0-9][a-z0-9._-]{0,63}$'
   [[ "$NAME" =~ $re ]] || die "invalid NAME '$NAME'"
   require_stack
@@ -432,11 +470,139 @@ cmd_console() {
   local id
   id=$(instance_id)
   # The newest console output (up to 64 KB); a failed setup adds its last lines as DT-SETUP-LOG.
-  aws_ ec2 get-console-output --latest --instance-id "$id" --query Output --output text | tr -d '\r'
+  aws_ ec2 get-console-output --latest --instance-id "$id" --query Output --output text
+}
+
+# --- maintenance ----------------------------------------------------------------------------------
+
+# Deletes every dt-test-* stack whose expires-at tag (ISO 8601 UTC) lies in the past, the same way
+# as `./dt down`. Stacks without a valid expires-at tag are reported and left alone.
+cmd_destroy_expired() {
+  local grace=${GRACE_HOURS:-0} now cutoff_epoch cutoff
+  [[ "$grace" =~ ^[0-9]+$ ]] || die "GRACE_HOURS must be a whole number"
+  now=$(date -u +%s)
+  cutoff_epoch=$((now - grace * 3600))
+  if cutoff=$(date -u -d "@$cutoff_epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null); then :; else
+    cutoff=$(date -u -r "$cutoff_epoch" +%Y-%m-%dT%H:%M:%SZ)
+  fi
+  local iso='^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z$'
+
+  local stacks name status expires
+  # The backticks are JMESPath JSON literals, not command substitution.
+  # shellcheck disable=SC2016
+  stacks=$(aws_ cloudformation describe-stacks --output text \
+    --query 'Stacks[?starts_with(StackName, `"dt-test-"`)].[StackName, StackStatus, join(`","`, Tags[?Key==`"expires-at"`].Value || `[]`)]')
+
+  local expired=()
+  while IFS=$'\t' read -r name status expires; do
+    [[ -n "$name" ]] || continue
+    if [[ ! "$expires" =~ $iso ]]; then
+      echo "skip    $name ($status): no valid expires-at tag"
+    elif [[ "$expires" < "$cutoff" ]]; then
+      echo "expired $name ($status): expires-at $expires"
+      expired+=("$name")
+    else
+      echo "keep    $name ($status): expires-at $expires"
+    fi
+  done <<<"$stacks"
+
+  if ((${#expired[@]} == 0)); then
+    echo "Nothing to delete (cutoff $cutoff)."
+    return 0
+  fi
+  if [[ "${DRY_RUN:-0}" == 1 ]]; then
+    echo "DRY_RUN=1: would delete ${expired[*]}"
+    return 0
+  fi
+  local failed=0
+  for name in "${expired[@]}"; do
+    echo "--- deleting $name"
+    "$BASH" "$ROOT/dt" down "ENV=${name#dt-test-}" "REGION=$REGION" || failed=1
+  done
+  ((failed == 0)) || die "at least one deletion failed (see above)"
+}
+
+cmd_build() {
+  cd "$ROOT"
+  scripts/embed-files.sh template.yaml
+}
+
+# run <command...>: prints the command, then runs it.
+run() {
+  printf '+ %s\n' "$*"
+  "$@"
+}
+
+cmd_lint() {
+  cd "$ROOT"
+  local tool size
+  for tool in cfn-lint checkov; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed (python3 -m pip install cfn-lint checkov)"
+  done
+  run scripts/embed-files.sh --check template.yaml
+  size=$(template_size)
+  ((size < 51200)) || die "template.yaml has $size bytes (limit 51,200)"
+  echo "template.yaml: $size bytes (limit 51,200)"
+  run cfn-lint --regions "$REGION" -- template.yaml
+  run checkov --quiet --compact --framework cloudformation -f template.yaml
+  if command -v shellcheck >/dev/null 2>&1; then
+    run shellcheck dt files/*.sh scripts/*.sh
+  else
+    echo "shellcheck is not installed; skipped"
+  fi
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: ./dt <command> [KEY=VALUE ...]
+       .\dt.cmd <command> [KEY=VALUE ...]   on Windows, from PowerShell or cmd (quote values with commas)
+
+Environments (one CloudFormation stack dt-test-<ENV> each):
+  up ENV=x CIDRS=a.b.c.d/nn[,...] [TTL=72] [USERS=u1,u2] [DEBUG=1]
+                         create, or update: extend TTL, change CIDRS or INSTANCE_TYPE
+  preview ENV=x ...      show the change set of 'up' without executing it
+  down ENV=x             delete the environment and all its data
+  list                   all dt-test-* stacks with their expiry
+  info ENV=x             stack outputs, instance state, certificate fingerprint
+Access:
+  cert ENV=x             download the certificate to certs/<env>.pem
+  admin ENV=x            password of the break-glass user admin
+  user ENV=x NAME=u      initial password of a tester
+  ci-key ENV=x           API key of team ci
+Debugging (there is no shell access to the instance):
+  console ENV=x          serial console output: boot, cloud-init, end of a failed setup
+Maintenance:
+  destroy-expired [DRY_RUN=1] [GRACE_HOURS=n]
+                         delete every stack whose expires-at tag is more than n hours past
+  build                  embed files/ into template.yaml
+  lint                   embed check, template size, cfn-lint, checkov, shellcheck
+
+Settings (arguments only; variables in your shell are ignored):
+  ENV            environment name: 1-24 lowercase letters, digits and hyphens
+  CIDRS          IPv4 ranges allowed to reach port 443, comma-separated (required when creating)
+  TTL            hours until the instance is stopped (default 72; run 'up' again to extend)
+  USERS          testers to create, comma-separated (creation only)
+  CI_KEY         true/false: team "ci" with an API key (creation only, default true)
+  INSTANCE_TYPE  t4g.large (default) or t4g.xlarge
+  VOLUME_GB      root volume size in GB (creation only, default 40)
+  PARAMS         parameter file in the format of params.example.json (settings win)
+  DEBUG=1        keep a failed stack for inspection (--disable-rollback)
+  OWNER          value of the owner tag (default: your login name)
+  NAME           username for 'user'
+  REGION         AWS region (default eu-central-1); credentials come from the usual AWS CLI settings
+USAGE
 }
 
 main() {
-  local cmd=${1:-}
+  local cmd=${1:-help}
+  (($# == 0)) || shift
+  case $cmd in
+    help | -h | --help)
+      usage
+      return 0
+      ;;
+  esac
+  parse_settings "$@"
   case $cmd in
     up) cmd_up 0 ;;
     preview) cmd_up 1 ;;
@@ -448,7 +614,13 @@ main() {
     user) cmd_user ;;
     ci-key) cmd_ci_key ;;
     console) cmd_console ;;
-    *) die "usage: $0 up|preview|down|list|info|cert|admin|user|ci-key|console (use the Makefile)" ;;
+    destroy-expired) cmd_destroy_expired ;;
+    build) cmd_build ;;
+    lint) cmd_lint ;;
+    *)
+      usage >&2
+      die "unknown command '$cmd'"
+      ;;
   esac
 }
 
