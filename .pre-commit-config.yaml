@@ -1,0 +1,18 @@
+# pre-commit install   (once per clone; see https://pre-commit.com)
+repos:
+  - repo: https://github.com/aws-cloudformation/cfn-lint
+    rev: v1.61.0
+    hooks:
+      - id: cfn-lint
+        files: ^template\.yaml$
+        # "--" ends the --regions list, so the file name that pre-commit appends is not taken as a region.
+        args: [--regions, eu-central-1, --]
+
+  - repo: local
+    hooks:
+      - id: embed-files
+        name: template.yaml contains the current files/ (run make build)
+        entry: scripts/embed-files.sh --check template.yaml
+        language: script
+        files: ^(template\.yaml|files/.*)$
+        pass_filenames: false

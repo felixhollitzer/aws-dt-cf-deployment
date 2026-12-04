@@ -1,0 +1,11 @@
+[
+  "AllowedCidrs=203.0.113.0/24,198.51.100.7/32",
+  "InstanceType=t4g.large",
+  "VolumeSizeGb=40",
+  "LocalUsers=alice,bob",
+  "CreateCiApiKey=true",
+  "ApiServerImageTag=5.2.2",
+  "FrontendImageTag=5.2.2",
+  "PostgresImageTag=18.7-alpine",
+  "CaddyImageTag=2.11.9-alpine"
+]

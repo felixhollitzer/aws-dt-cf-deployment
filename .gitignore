@@ -1,0 +1,14 @@
+# Downloaded certificates (make cert); public, but per environment and short-lived
+certs/
+
+# Local parameter files (make up PARAMS=...); params.example.json is the template
+params.local.json
+*.local.json
+
+# Temporary files of scripts/embed-files.sh
+template.yaml.built.*
+template.yaml.norm-*
+
+# Local tool installs
+.venv/
+.DS_Store

@@ -1,0 +1,528 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::LanguageExtensions
+Description: >-
+  Throwaway Dependency-Track 5.2.x test environment: one EC2 instance (Caddy, frontend, API server,
+  PostgreSQL) at https://<elastic-ip> with a self-signed certificate, reachable from AllowedCidrs
+  on TCP 443 only. Delete the stack to delete the environment, including all data.
+
+# The files between "BEGIN EMBED" and "END EMBED" under AWS::CloudFormation::Init are files/*,
+# gzip-compressed and base64-encoded by `make build`. Edit files/, then run `make build`.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Environment }
+        Parameters: [EnvName, ExpiresAt, AllowedCidrs]
+      - Label: { default: Accounts }
+        Parameters: [LocalUsers, CreateCiApiKey]
+      - Label: { default: Instance }
+        Parameters: [InstanceType, VolumeSizeGb, LatestAmiId, PinnedAmiId]
+      - Label: { default: Container images (pinned tags) }
+        Parameters: [ApiServerImageTag, FrontendImageTag, PostgresImageTag, CaddyImageTag]
+
+Parameters:
+  EnvName:
+    Type: String
+    Description: Name of the environment (stack dt-test-<EnvName>). Lowercase letters, digits, hyphens.
+    AllowedPattern: ^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$
+    ConstraintDescription: 1-24 lowercase letters, digits and hyphens; no leading or trailing hyphen.
+  AllowedCidrs:
+    Type: CommaDelimitedList
+    Description: IPv4 ranges allowed to reach https://<elastic-ip> on TCP 443, e.g. 203.0.113.0/24,198.51.100.7/32.
+    AllowedPattern: ^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12]?[0-9])$
+    ConstraintDescription: Each entry must be an IPv4 CIDR such as 203.0.113.0/24.
+  ExpiresAt:
+    Type: String
+    Description: When the instance is stopped (UTC, YYYY-MM-DDTHH:MM:SSZ). Set by the Makefile from TTL.
+    AllowedPattern: ^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$
+    ConstraintDescription: Must be an ISO 8601 UTC timestamp such as 2026-12-07T18:00:00Z.
+  InstanceType:
+    Type: String
+    Default: t4g.large
+    AllowedValues: [t4g.large, t4g.xlarge]
+  VolumeSizeGb:
+    Type: Number
+    Description: Size of the encrypted gp3 root volume (Docker images, PostgreSQL, file storage).
+    Default: 40
+    MinValue: 20
+    MaxValue: 500
+  ApiServerImageTag:
+    Type: String
+    Description: Tag of docker.io/dependencytrack/apiserver.
+    Default: 5.2.2
+    AllowedPattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
+  FrontendImageTag:
+    Type: String
+    Description: Tag of docker.io/dependencytrack/frontend.
+    Default: 5.2.2
+    AllowedPattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
+  PostgresImageTag:
+    Type: String
+    Description: Tag of the official postgres image (14 or later).
+    Default: 18.7-alpine
+    AllowedPattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
+  CaddyImageTag:
+    Type: String
+    Description: Tag of the official caddy image.
+    Default: 2.11.9-alpine
+    AllowedPattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
+  LocalUsers:
+    Type: CommaDelimitedList
+    Description: Usernames of testers to create (team "testers", password change forced). Empty for none.
+    Default: ""
+    AllowedPattern: ^([a-z0-9][a-z0-9._-]{0,63})?$
+    ConstraintDescription: Usernames use lowercase letters, digits, dots, hyphens and underscores.
+  CreateCiApiKey:
+    Type: String
+    Description: Create team "ci" (BOM_UPLOAD, PROJECT_CREATION_UPLOAD) with an API key in Secrets Manager.
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Description: Amazon Linux 2023 ARM64 AMI.
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+  PinnedAmiId:
+    Type: String
+    Description: >-
+      Leave empty. On updates `make up` sets the AMI the instance already runs: CloudFormation resolves
+      LatestAmiId again on every update, and a newer AMI would replace the instance (and its data).
+    Default: ""
+    AllowedPattern: ^(ami-[0-9a-f]{8,17})?$
+
+Conditions:
+  CreateCi: !Equals [!Ref CreateCiApiKey, "true"]
+  HasPinnedAmi: !Not [!Equals [!Ref PinnedAmiId, ""]]
+
+Resources:
+  # --- Network: one public subnet, no NAT gateway, no load balancer --------------------------------
+
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.80.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: !Sub "dt-test-${EnvName}" }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: Name, Value: !Sub "dt-test-${EnvName}" }
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      # TODO(verify): t4g.large and t4g.xlarge are offered in the account's first AZ, see README.
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: 10.80.0.0/26
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: !Sub "dt-test-${EnvName}-public" }
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: Name, Value: !Sub "dt-test-${EnvName}" }
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref RouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref RouteTable
+
+  # --- Security group: TCP 443 from each allowed range, nothing else inbound -----------------------
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Dependency-Track test environment - HTTPS from the allowed ranges only
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        # Container images, OS packages and vulnerability data come from the internet.
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+          Description: All outbound traffic
+      Tags:
+        - { Key: Name, Value: !Sub "dt-test-${EnvName}" }
+
+  # One ingress rule per CIDR. &{Cidr} drops the dots and the slash from the logical ID, so
+  # different CIDRs can map to the same ID (1.12.3.0/24 and 11.2.3.0/24 -> HttpsIngress1123024);
+  # scripts/check-cidrs.sh rejects such lists before deployment.
+  Fn::ForEach::HttpsIngress:
+    - Cidr
+    - !Ref AllowedCidrs
+    - HttpsIngress&{Cidr}:
+        Type: AWS::EC2::SecurityGroupIngress
+        Properties:
+          GroupId: !GetAtt SecurityGroup.GroupId
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref Cidr
+          Description: !Sub "HTTPS from ${Cidr}"
+
+  # --- Elastic IP: allocated and attached to the network interface before the instance boots ------
+
+  NetworkInterface:
+    Type: AWS::EC2::NetworkInterface
+    Properties:
+      Description: !Sub "dt-test-${EnvName} Dependency-Track instance"
+      SubnetId: !Ref PublicSubnet
+      GroupSet:
+        - !Ref SecurityGroup
+      Tags:
+        - { Key: Name, Value: !Sub "dt-test-${EnvName}" }
+
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - { Key: Name, Value: !Sub "dt-test-${EnvName}" }
+
+  ElasticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIp.AllocationId
+      NetworkInterfaceId: !Ref NetworkInterface
+
+  # --- Secrets (deleted with the stack). Values are generated or written on the instance. ----------
+  # TODO(verify): whether CloudFormation deletes them at once or with a recovery window is not
+  # documented; `make down` force-deletes any of them left in a recovery window.
+
+  AdminPasswordSecret:
+    # checkov:skip=CKV_AWS_149:AWS managed key aws/secretsmanager on purpose - a customer managed KMS key costs
+    # extra and can only be deleted after a 7-30 day waiting period, so it would outlive the environment.
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Name: !Sub
+        - dt-test/${EnvName}/admin-password-${StackUuid}
+        - StackUuid: !Select [2, !Split ["/", !Ref AWS::StackId]]
+      Description: !Sub "Break-glass admin password of https://${ElasticIp.PublicIp} (user admin)"
+      GenerateSecretString:
+        PasswordLength: 32
+        ExcludePunctuation: true
+        RequireEachIncludedType: true
+
+  UserPasswordsSecret:
+    # checkov:skip=CKV_AWS_149:AWS managed key aws/secretsmanager on purpose - a customer managed KMS key costs
+    # extra and can only be deleted after a 7-30 day waiting period, so it would outlive the environment.
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      Name: !Sub
+        - dt-test/${EnvName}/user-passwords-${StackUuid}
+        - StackUuid: !Select [2, !Split ["/", !Ref AWS::StackId]]
+      Description: Initial passwords of the LocalUsers (JSON map username -> password), written by the instance
+      SecretString: "{}"
+
+  CiApiKeySecret:
+    # checkov:skip=CKV_AWS_149:AWS managed key aws/secretsmanager on purpose - a customer managed KMS key costs
+    # extra and can only be deleted after a 7-30 day waiting period, so it would outlive the environment.
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Condition: CreateCi
+    Properties:
+      Name: !Sub
+        - dt-test/${EnvName}/ci-api-key-${StackUuid}
+        - StackUuid: !Select [2, !Split ["/", !Ref AWS::StackId]]
+      Description: API key of team "ci" (BOM_UPLOAD, PROJECT_CREATION_UPLOAD), written by the instance
+      # Placeholder until the instance stores the real key; must match setup-accounts.sh.
+      SecretString: PENDING_SETUP
+
+  # --- Non-secret parameters, written by the instance --------------------------------------------
+
+  TlsCertParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/dt-test/${EnvName}/tls-cert"
+      Description: Self-signed certificate (PEM) of the Dependency-Track test environment
+      Type: String
+      Tier: Standard
+      Value: PENDING_SETUP
+
+  TlsFingerprintParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/dt-test/${EnvName}/tls-fingerprint"
+      Description: SHA-256 fingerprint of the self-signed certificate
+      Type: String
+      Tier: Standard
+      Value: PENDING_SETUP
+
+  # --- Instance role: Session Manager plus this stack's secrets and parameters only ---------------
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Dependency-Track test environment ${EnvName}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: dependency-track-setup
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOwnSecrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref AdminPasswordSecret
+                  - !Ref UserPasswordsSecret
+                  - !If [CreateCi, !Ref CiApiKeySecret, !Ref AWS::NoValue]
+              - Sid: WriteGeneratedSecrets
+                Effect: Allow
+                Action: secretsmanager:PutSecretValue
+                Resource:
+                  - !Ref UserPasswordsSecret
+                  - !If [CreateCi, !Ref CiApiKeySecret, !Ref AWS::NoValue]
+              - Sid: PublishCertificate
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TlsCertParameter}"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TlsFingerprintParameter}"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref InstanceRole
+
+  # --- The instance ------------------------------------------------------------------------------
+
+  Instance:
+    Type: AWS::EC2::Instance
+    DependsOn:
+      - ElasticIpAssociation
+      - DefaultRoute
+      - SubnetRouteTableAssociation
+    CreationPolicy:
+      # Signalled by the user data once Dependency-Track is healthy and the accounts exist.
+      # TODO(verify): a failure signal's unique ID ("failed-<step>") appears in the stack events.
+      ResourceSignal:
+        Count: 1
+        Timeout: PT45M
+    Metadata:
+      AWS::CloudFormation::Init:
+        configSets:
+          setup: [install, run]
+        install:
+          files:
+            /etc/dependency-track/stack.env:
+              mode: "000600"
+              owner: root
+              group: root
+              content: !Sub
+                - |
+                  # Written by cfn-init from the stack; read by bootstrap.sh and setup-accounts.sh.
+                  STACK_NAME='${AWS::StackName}'
+                  AWS_REGION='${AWS::Region}'
+                  ENV_NAME='${EnvName}'
+                  PUBLIC_IP='${ElasticIp.PublicIp}'
+                  EXPIRES_AT='${ExpiresAt}'
+                  APISERVER_IMAGE_TAG='${ApiServerImageTag}'
+                  FRONTEND_IMAGE_TAG='${FrontendImageTag}'
+                  POSTGRES_IMAGE_TAG='${PostgresImageTag}'
+                  CADDY_IMAGE_TAG='${CaddyImageTag}'
+                  ADMIN_PASSWORD_SECRET_ARN='${AdminPasswordSecret}'
+                  USER_PASSWORDS_SECRET_ARN='${UserPasswordsSecret}'
+                  CI_API_KEY_SECRET_ARN='${CiSecretArn}'
+                  TLS_CERT_PARAM='${TlsCertParameter}'
+                  TLS_FINGERPRINT_PARAM='${TlsFingerprintParameter}'
+                  LOCAL_USERS='${Users}'
+                  CREATE_CI_API_KEY='${CreateCiApiKey}'
+                - Users: !Join [",", !Ref LocalUsers]
+                  CiSecretArn: !If [CreateCi, !Ref CiApiKeySecret, ""]
+            # files/* as gzip + base64 (plain text would push the template over 51,200 bytes).
+            /opt/dependency-track/docker-compose.yml.gz:
+              encoding: base64
+              mode: "000600"
+              owner: root
+              group: root
+              # BEGIN EMBED files/docker-compose.yml (written by `make build`; edit the source file)
+              content: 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
+              # END EMBED files/docker-compose.yml
+            /opt/dependency-track/Caddyfile.gz:
+              encoding: base64
+              mode: "000600"
+              owner: root
+              group: root
+              # BEGIN EMBED files/Caddyfile (written by `make build`; edit the source file)
+              content: H4sIAAAAAAACA2VUTW/bMAw9x7+CQHdohzrO1h66FCiQOQEabCuCxQV2CzSJjrXKkifJXd0i/32k3H10uzgWTT7yPT7lCKqPW4joW21F1M5C7TzEBmGJHVqFVg555YW8o6QQAe299s62aOM0O4K1DVEYgwq+DiBrm2urI4gAhetiof5ARIYoSqHUUGuDU9jcvv+4LnfrDUjXYoDauzb1LV3buYCQ0rKnbHIENw4W5afVKVgH11W1ya/4uQWPSnuUEYwOES16oPk75yNczOYJTKKPutZSRAQdIKCp86D3FtU0m4g+ul0TYxfA1fVzI6FICVhs1pcEb5xIzDxRF4Rk9yOqs1Fo6scgKf+5vjSahAmUJCJnWR6O6oklMScUHsEq5rG9WVO1wlr0Ju6C1fD06rcmh2wS0N+jD0ACEHBFXQPK3us4wN67viOqZgBHAgeoyg2cn5+dQhj1Kc7g+Ha5OWHKNBn1mXTeRSedCdC8geZtNjlkhyxL5OdFMadq7hTpe4FRFpIXVdCxYAWnHbb/xu9w4HCWTWi/TiE8hqhg/6g7CjUoFG0j3yYSGUvzebWtWFY41laaXrGWheh0wSzZd4J0SQHmRL/Tb8HZkylcozCxSZ9bjF7LAMdpx+9ms9kJCI8kJxnzgV3Da20o1eCI9Trp55Gb4I5EeBiA4qO484vZxYyV4PlWFBhiw2OhCcktvOpAAYN5J/bIFrVks796/A/+K+cF9kJKXr1xZB/30kEcnEK6FyCMJ93YbUpIctGij43z+nG8lyxA6dydxkvGZBSWk/YAz3K7Gso19B27NkDb03VNylAh+YVcyjU8BGp6Y/PygTnQnW/JsXTl6J8gRYjW955cfzVih6sv+aLT+Qfk8TojJNJGl4uyWi05+4cXHfDC6HAYzfUTGCiMaFoEAAA=
+              # END EMBED files/Caddyfile
+            /opt/dependency-track/bootstrap.sh.gz:
+              encoding: base64
+              mode: "000600"
+              owner: root
+              group: root
+              # BEGIN EMBED files/bootstrap.sh (written by `make build`; edit the source file)
+              content: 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
+              # END EMBED files/bootstrap.sh
+            /opt/dependency-track/setup-accounts.sh.gz:
+              encoding: base64
+              mode: "000600"
+              owner: root
+              group: root
+              # BEGIN EMBED files/setup-accounts.sh (written by `make build`; edit the source file)
+              content: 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
+              # END EMBED files/setup-accounts.sh
+        run:
+          commands:
+            01-unpack:
+              cwd: /opt/dependency-track
+              command: >-
+                for f in docker-compose.yml Caddyfile bootstrap.sh setup-accounts.sh;
+                do gzip -dc "$f.gz" > "$f" && rm -f "$f.gz" || exit 1; done;
+                chmod 0644 docker-compose.yml Caddyfile && chmod 0700 bootstrap.sh setup-accounts.sh
+            02-bootstrap:
+              command: /opt/dependency-track/bootstrap.sh
+    Properties:
+      # TODO(verify): `make preview` on an existing stack shows no replacement when PinnedAmiId is set.
+      ImageId: !If [HasPinnedAmi, !Ref PinnedAmiId, !Ref LatestAmiId]
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      NetworkInterfaces:
+        - NetworkInterfaceId: !Ref NetworkInterface
+          DeviceIndex: "0"
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+        # Containers sit one network hop further away and cannot reach the instance credentials.
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        # TODO(verify): root device name of the AL2023 ARM64 AMI (expected /dev/xvda), see README.
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: !Ref VolumeSizeGb
+            Encrypted: true
+            DeleteOnTermination: true
+      PropagateTagsToVolumeOnCreation: true
+      Tags:
+        - { Key: Name, Value: !Sub "dt-test-${EnvName}" }
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # Installs the CloudFormation helper scripts, applies AWS::CloudFormation::Init (files, then
+          # /opt/dependency-track/bootstrap.sh) and signals the CreationPolicy. A failure is signalled
+          # with the failed step as unique ID ("failed-<step>"), visible in the stack events.
+          set -u
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            dnf install -y aws-cfn-bootstrap && break
+            echo "dnf install aws-cfn-bootstrap failed (attempt $attempt), retrying"
+            sleep 15
+          done
+          /opt/aws/bin/cfn-init -v --stack ${AWS::StackName} --resource Instance --configsets setup --region ${AWS::Region}
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            /opt/aws/bin/cfn-signal --exit-code 0 --stack ${AWS::StackName} --resource Instance --region ${AWS::Region}
+          else
+            step=$(head -c 40 /run/dependency-track-setup.failure 2>/dev/null | tr -cd 'a-z0-9-')
+            echo "DT-SETUP-FAILED step=${!step:-cfn-init}" > /dev/console
+            /opt/aws/bin/cfn-signal --exit-code 1 --id "failed-${!step:-cfn-init}" --stack ${AWS::StackName} --resource Instance --region ${AWS::Region}
+          fi
+
+  # --- Expiry safety net: stop (not terminate) the instance at ExpiresAt ---------------------------
+
+  StopScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub "Stops the Dependency-Track test instance ${EnvName} at its expiry time"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: stop-instance
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ec2:StopInstances
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}"
+
+  ExpiryStopSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: !Sub "Stops dt-test-${EnvName} at its expiry time (${ExpiresAt}); the schedule is kept after it runs"
+      ScheduleExpression: !Sub
+        - at(${At})
+        - At: !Select [0, !Split ["Z", !Ref ExpiresAt]]
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      State: ENABLED
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:ec2:stopInstances"
+        RoleArn: !GetAtt StopScheduleRole.Arn
+        Input: !Sub '{"InstanceIds":["${Instance}"]}'
+
+Outputs:
+  Url:
+    Description: Dependency-Track (accept the self-signed certificate after comparing its fingerprint)
+    Value: !Sub "https://${ElasticIp.PublicIp}"
+  PublicIp:
+    Value: !GetAtt ElasticIp.PublicIp
+  ExpiresAt:
+    Description: The instance is stopped at this time (UTC); delete the stack to remove everything
+    Value: !Ref ExpiresAt
+  InstanceId:
+    Value: !Ref Instance
+  AdminPasswordSecretArn:
+    Description: Password of the break-glass user "admin"
+    Value: !Ref AdminPasswordSecret
+  UserPasswordsSecretArn:
+    Description: Initial passwords of the LocalUsers (JSON map)
+    Value: !Ref UserPasswordsSecret
+  CiApiKeySecretArn:
+    Condition: CreateCi
+    Description: API key of team "ci" for BOM uploads
+    Value: !Ref CiApiKeySecret
+  TlsCertParameterName:
+    Value: !Ref TlsCertParameter
+  TlsFingerprintParameterName:
+    Value: !Ref TlsFingerprintParameter
+  GetAdminPasswordCommand:
+    Value: !Sub "aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${AdminPasswordSecret} --query SecretString --output text"
+  GetCertificateCommand:
+    Value: !Sub "aws ssm get-parameter --region ${AWS::Region} --name ${TlsCertParameter} --query Parameter.Value --output text > ${EnvName}.pem"
+  GetFingerprintCommand:
+    Value: !Sub "aws ssm get-parameter --region ${AWS::Region} --name ${TlsFingerprintParameter} --query Parameter.Value --output text"
+  ShellCommand:
+    Value: !Sub "aws ssm start-session --region ${AWS::Region} --target ${Instance}"

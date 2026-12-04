@@ -1,0 +1,137 @@
+# Dependency-Track 5.2.x test environment: Caddy (TLS) -> frontend / API server -> PostgreSQL.
+# Installed by cfn-init as /opt/dependency-track/docker-compose.yml. bootstrap.sh writes the .env
+# file next to it (image tags, public IP, memory sizes, data root).
+name: dependency-track
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+services:
+  caddy:
+    image: caddy:${CADDY_IMAGE_TAG:?}
+    restart: unless-stopped
+    depends_on:
+      apiserver:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    # Only HTTPS is published. Port 80 and the API server's health port 9000 stay internal.
+    ports:
+      - "${HTTPS_PORT:-443}:443/tcp"
+    environment:
+      PUBLIC_IP: ${PUBLIC_IP:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${DT_DATA_ROOT:?}/tls:/etc/caddy/tls:ro
+      - ${DT_DATA_ROOT:?}/caddy/data:/data
+      - ${DT_DATA_ROOT:?}/caddy/config:/config
+    networks:
+      - web
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging: *logging
+
+  frontend:
+    image: dependencytrack/frontend:${FRONTEND_IMAGE_TAG:?}
+    restart: unless-stopped
+    environment:
+      # Empty: the frontend calls the API on its own origin; Caddy routes /api/* to the API server.
+      API_BASE_URL: ""
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    networks:
+      - web
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    logging: *logging
+
+  apiserver:
+    image: dependencytrack/apiserver:${APISERVER_IMAGE_TAG:?}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DT_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/dtrack"
+      DT_DATASOURCE_USERNAME: "dtrack"
+      # Read once at startup from a file only the API server's uid can read ($$ = literal $ in Compose).
+      DT_DATASOURCE_PASSWORD: "$${file::/run/dt-secrets/db-password}"
+      DT_DATA_DIRECTORY: "/data"
+      # The key encryption key is created on first start and stays on the instance's disk.
+      DT_SECRET_MANAGEMENT_PROVIDER: "database"
+      DT_SECRET_MANAGEMENT_DATABASE_KEK_KEYSET_PATH: "/data/keys/secret-management-kek.json"
+      DT_SECRET_MANAGEMENT_DATABASE_KEK_KEYSET_CREATE_IF_MISSING: "true"
+      DT_FILE_STORAGE_PROVIDER: "local"
+      DT_FILE_STORAGE_LOCAL_DIRECTORY: "/data/storage"
+      # Throwaway environments should not show up in the project's usage statistics.
+      DT_TELEMETRY_SUBMISSION_DEFAULT_ENABLED: "false"
+    volumes:
+      - ${DT_DATA_ROOT:?}/apiserver:/data
+      - ${DT_DATA_ROOT:?}/secrets/apiserver:/run/dt-secrets:ro
+    healthcheck:
+      # The image has no curl since 5.2.0; its own health check uses wget the same way.
+      test: ["CMD", "wget", "-q", "-Y", "off", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:9000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      # The first start runs the schema migrations.
+      start_period: 600s
+      start_interval: 5s
+    networks:
+      - web
+      - db
+    deploy:
+      resources:
+        limits:
+          memory: ${APISERVER_MEMORY:-4g}
+    logging: *logging
+
+  postgres:
+    image: postgres:${POSTGRES_IMAGE_TAG:?}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "dtrack"
+      POSTGRES_USER: "dtrack"
+      POSTGRES_PASSWORD_FILE: "/run/dt-secrets/db-password"
+    # Settings recommended by the Dependency-Track database guide, sized by bootstrap.sh.
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=${POSTGRES_SHARED_BUFFERS:-1GB}"
+      - "-c"
+      - "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-3GB}"
+      - "-c"
+      - "jit=off"
+      - "-c"
+      - "wal_compression=zstd"
+      - "-c"
+      - "default_toast_compression=lz4"
+    shm_size: 256m
+    volumes:
+      - ${DT_DATA_ROOT:?}/postgres:/var/lib/postgresql
+      - ${DT_DATA_ROOT:?}/secrets/postgres:/run/dt-secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dtrack -d dtrack"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 60s
+    networks:
+      - db
+    logging: *logging
+
+networks:
+  web: {}
+  db:
+    internal: true
