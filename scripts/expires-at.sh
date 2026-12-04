@@ -1,6 +1,6 @@
 #!/bin/sh
-# Prints now + <hours> as an ISO 8601 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ), rounded down to the minute
-# (EventBridge Scheduler's at() has minute precision). Works with GNU date (Linux) and BSD date (macOS).
+# Prints now + <hours> as an ISO 8601 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ), rounded down to the minute.
+# Works with GNU date (Linux) and BSD date (macOS).
 #
 # Usage: scripts/expires-at.sh <hours>      e.g. scripts/expires-at.sh 72
 set -eu

@@ -1,6 +1,6 @@
 # Dependency-Track 5.2.x test environment: Caddy (TLS) -> frontend / API server -> PostgreSQL.
 # Installed by cfn-init as /opt/dependency-track/docker-compose.yml. bootstrap.sh writes the .env
-# file next to it (image tags, public IP, memory sizes, data root).
+# file next to it (image tags, public IP, memory sizes, data root), dt-sync.sh allowed-cidrs.env.
 name: dependency-track
 
 x-logging: &logging
@@ -23,6 +23,8 @@ services:
       - "${HTTPS_PORT:-443}:443/tcp"
     environment:
       PUBLIC_IP: ${PUBLIC_IP:?}
+    # DT_ALLOWED_CIDRS: the ranges Caddy answers. dt-sync.sh keeps the file in step with the stack.
+    env_file: ./allowed-cidrs.env
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ${DT_DATA_ROOT:?}/tls:/etc/caddy/tls:ro

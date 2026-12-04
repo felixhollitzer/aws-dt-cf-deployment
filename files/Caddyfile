@@ -1,5 +1,6 @@
 # TLS termination for the Dependency-Track test environment.
-# Installed by cfn-init as /opt/dependency-track/Caddyfile. PUBLIC_IP comes from the Compose file.
+# Installed by cfn-init as /opt/dependency-track/Caddyfile. PUBLIC_IP comes from the Compose file,
+# DT_ALLOWED_CIDRS from allowed-cidrs.env (written by dt-sync.sh from the stack's AllowedCidrs).
 {
 	# No ACME, no HTTP->HTTPS redirect listener on port 80: the certificate is self-signed.
 	auto_https off
@@ -15,6 +16,16 @@
 
 https://:443 {
 	tls /etc/caddy/tls/cert.pem /etc/caddy/tls/key.pem
+
+	# Second check behind the security group: only the allowed ranges get an answer. The list is
+	# expanded before parsing; if it is empty, only Caddy's own loopback remains, from which the
+	# setup's check arrives (bootstrap.sh runs it inside this container's network namespace).
+	# TODO(verify): client addresses arrive unchanged with the AMI's Docker (README, Verification notes).
+	@outside not remote_ip {$DT_ALLOWED_CIDRS} 127.0.0.1/32
+	# Named matcher: sorted before the other handle blocks, so it applies to every path.
+	handle @outside {
+		respond "Forbidden: {remote_host} is not in the allowed ranges of this environment." 403
+	}
 
 	encode zstd gzip
 

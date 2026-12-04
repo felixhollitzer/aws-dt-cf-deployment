@@ -2,13 +2,18 @@
 # Sets up a Dependency-Track 5.2.x test environment on Amazon Linux 2023 (arm64).
 #
 # Installed by cfn-init as /opt/dependency-track/bootstrap.sh and run once as root. The user data
-# then sends cfn-signal; on failure it sends the failed step from $FAILURE_FILE as the signal's
-# unique ID and copies the end of this script's output to the serial console. Every step checks what
-# already exists, so running the script again is safe.
-# The script never prints secret values.
+# then sends cfn-signal: on success with the certificate fingerprint from $FINGERPRINT_FILE as the
+# signal's unique ID, on failure with the failed step from $FAILURE_FILE, and it copies the end of
+# this script's output to the serial console. Every step checks what already exists, so running the
+# script again is safe. The script never prints secret values.
+#
+# The instance has no AWS credentials and creates no accounts: Dependency-Track starts with its
+# default admin account, whose password must be changed at the first login. dt-sync.sh (run here
+# once, then every minute by a timer) applies AllowedCidrs to Caddy and powers off after ExpiresAt.
 #
 # Local testing without AWS: DT_STACK_ENV, DT_APP_DIR, DT_DATA_ROOT, HTTPS_PORT and
-# DT_SKIP_HOST_SETUP=1 (skip dnf/systemd/Compose installation) override the defaults.
+# DT_SKIP_HOST_SETUP=1 (skip dnf/systemd/Compose installation) override the defaults; the DT_*
+# overrides of dt-sync.sh pass through.
 set -Eeuo pipefail
 umask 077
 
@@ -17,6 +22,7 @@ APP_DIR=${DT_APP_DIR:-/opt/dependency-track}
 DATA_ROOT=${DT_DATA_ROOT:-/var/lib/dependency-track}
 HTTPS_PORT=${HTTPS_PORT:-443}
 FAILURE_FILE=${DT_FAILURE_FILE:-/run/dependency-track-setup.failure}
+FINGERPRINT_FILE=${DT_FINGERPRINT_FILE:-/run/dependency-track-setup.fingerprint}
 
 # Docker Compose is not packaged for Amazon Linux 2023. The plugin comes from Docker's official
 # compose-bin image ("only contains the compose binary"), pinned by its multi-arch index digest.
@@ -35,14 +41,11 @@ step() { CURRENT_STEP=$1; log "step: $1"; }
 
 on_error() {
   local rc=$?
-  # setup-accounts.sh records its own, more precise step (accounts-admin, accounts-users, ...).
-  if [[ "$CURRENT_STEP" != accounts || ! -s "$FAILURE_FILE" ]]; then
-    printf '%s\n' "$CURRENT_STEP" >"$FAILURE_FILE" 2>/dev/null || true
-  fi
+  printf '%s\n' "$CURRENT_STEP" >"$FAILURE_FILE" 2>/dev/null || true
   log "FAILED in step '$CURRENT_STEP' (exit code $rc)"
   # Container states (no container logs: they can contain data values). The user data copies the
   # end of this output to the serial console, the only debugging channel: there is no shell access.
-  if [[ "$CURRENT_STEP" =~ ^(start-containers|https-check|accounts)$ ]]; then
+  if [[ "$CURRENT_STEP" =~ ^(start-containers|https-check)$ ]]; then
     compose ps --all --format 'table {{.Service}}\t{{.Status}}' >&2 2>/dev/null || true
   fi
   exit "$rc"
@@ -69,14 +72,14 @@ load_config() {
   step config
   # shellcheck source=/dev/null
   source "$STACK_ENV"
-  : "${AWS_REGION:?}" "${PUBLIC_IP:?}" "${EXPIRES_AT:?}" "${TLS_CERT_PARAM:?}" "${TLS_FINGERPRINT_PARAM:?}"
+  : "${PUBLIC_IP:?}" "${EXPIRES_AT:?}"
   : "${APISERVER_IMAGE_TAG:?}" "${FRONTEND_IMAGE_TAG:?}" "${POSTGRES_IMAGE_TAG:?}" "${CADDY_IMAGE_TAG:?}"
 }
 
 install_host_packages() {
   step packages
   # No remote access: the AMI ships SSM Agent, which could register the instance through Default Host
-  # Management Configuration even though the instance role has no Systems Manager permissions.
+  # Management Configuration even though the instance has no instance profile.
   # TODO(verify): the AL2023 AMI ships it as the RPM amazon-ssm-agent (README, Verification notes).
   if rpm -q amazon-ssm-agent >/dev/null 2>&1; then
     retry 5 15 dnf remove -y amazon-ssm-agent
@@ -87,7 +90,8 @@ install_host_packages() {
     log "SSM Agent is still running"
     return 1
   fi
-  retry 5 15 dnf install -y docker jq openssl
+  # util-linux: nsenter for the HTTPS check.
+  retry 5 15 dnf install -y docker jq openssl util-linux
   systemctl enable --now docker
 }
 
@@ -168,16 +172,12 @@ certificate() {
   fi
 }
 
-publish_certificate() {
-  step publish-certificate
-  local cert="$DATA_ROOT/tls/cert.pem" fingerprint
-  fingerprint=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2)
-  # The certificate and its fingerprint are public. The private key never leaves the instance.
-  # Retries cover IAM propagation of the instance role right after the stack created it.
-  retry 12 10 aws ssm put-parameter --region "$AWS_REGION" --name "$TLS_CERT_PARAM" \
-    --type String --overwrite --value "file://$cert" >/dev/null
-  retry 12 10 aws ssm put-parameter --region "$AWS_REGION" --name "$TLS_FINGERPRINT_PARAM" \
-    --type String --overwrite --value "$fingerprint" >/dev/null
+# write_fingerprint: the certificate's SHA-256 fingerprint as 64 hex digits, which the user data
+# sends as the unique ID of the success signal. The certificate and fingerprint are public.
+write_fingerprint() {
+  local fingerprint
+  fingerprint=$(openssl x509 -in "$DATA_ROOT/tls/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)
+  printf '%s\n' "${fingerprint//:/}" >"$FINGERPRINT_FILE"
   log "certificate SHA-256 fingerprint: $fingerprint"
 }
 
@@ -209,19 +209,59 @@ start_stack() {
   compose up -d --wait --wait-timeout 1200
 }
 
-check_https() {
-  step https-check
-  # Through Caddy and the self-signed certificate, exactly as a client would, but over loopback:
-  # the security group does not let the instance reach its own Elastic IP.
-  local curl_tls=(--cacert "$DATA_ROOT/tls/cert.pem" --connect-to "$PUBLIC_IP:443:127.0.0.1:$HTTPS_PORT")
-  retry 30 10 curl -fsS -o /dev/null --max-time 10 "${curl_tls[@]}" "https://$PUBLIC_IP/api/version"
-  retry 6 10 curl -fsS -o /dev/null --max-time 10 "${curl_tls[@]}" "https://$PUBLIC_IP/"
+# caddy_curl <path>: GET https://PUBLIC_IP<path> through Caddy and the self-signed certificate,
+# exactly as a client would, but from inside Caddy's network namespace: the security group does
+# not let the instance reach its own Elastic IP, and Caddy answers only AllowedCidrs and its own
+# loopback. Docker's gateway address is deliberately not on that list: if Docker ever rewrote client
+# addresses to it, every client would get 403 instead of slipping past the allowlist.
+caddy_curl() {
+  local pid
+  pid=$(docker inspect --format '{{.State.Pid}}' "$(compose ps -q caddy)") || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  nsenter --target "$pid" --net curl -fsS -o /dev/null --max-time 10 \
+    --cacert "$DATA_ROOT/tls/cert.pem" --connect-to "$PUBLIC_IP:443:127.0.0.1:443" "https://$PUBLIC_IP$1"
 }
 
-setup_accounts() {
-  step accounts
-  DT_STACK_ENV="$STACK_ENV" DT_DATA_ROOT="$DATA_ROOT" HTTPS_PORT="$HTTPS_PORT" \
-    "$APP_DIR/setup-accounts.sh"
+check_https() {
+  step https-check
+  retry 30 10 caddy_curl /api/version
+  retry 6 10 caddy_curl /
+}
+
+# Every minute, dt-sync.sh reads AllowedCidrs and ExpiresAt from the stack (no credentials needed).
+# Installed before the containers start, so that a failed setup kept with DEBUG=1 also expires.
+install_sync_timer() {
+  step sync-timer
+  cat >/etc/systemd/system/dt-sync.service <<EOF
+[Unit]
+Description=Apply AllowedCidrs and ExpiresAt of the Dependency-Track test stack
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$APP_DIR/dt-sync.sh
+EOF
+  cat >/etc/systemd/system/dt-sync.timer <<'EOF'
+[Unit]
+Description=Apply AllowedCidrs and ExpiresAt of the Dependency-Track test stack every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now dt-sync.timer
+}
+
+# Writes allowed-cidrs.env before Caddy starts; fails the setup if the stack cannot be read.
+sync_settings() {
+  step sync-settings
+  "$APP_DIR/dt-sync.sh" --setup
 }
 
 main() {
@@ -229,16 +269,17 @@ main() {
   if [[ "${DT_SKIP_HOST_SETUP:-0}" != 1 ]]; then
     install_host_packages
     install_compose
+    install_sync_timer
   fi
   prepare_dirs
   db_password
   certificate
-  publish_certificate
   write_compose_env
+  sync_settings
   start_stack
   check_https
-  setup_accounts
   step finished
+  write_fingerprint
   rm -f "$FAILURE_FILE"
   log "Dependency-Track is ready at https://$PUBLIC_IP"
 }

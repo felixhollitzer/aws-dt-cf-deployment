@@ -7,7 +7,8 @@
 # environment variables, so an ENV or REGION variable in your shell has no effect. AWS credentials
 # come from the usual AWS CLI settings (profile, SSO or environment variables).
 #
-# Nothing secret is written to disk: admin/user/ci-key print the value from Secrets Manager to stdout.
+# Nothing secret passes through ./dt: the stack creates no accounts and the instance has no AWS
+# credentials. The dashboard is reachable from AllowedCidrs only (security group, then Caddy).
 # Works with bash 3.2 or later and AWS CLI v2: macOS, Linux, and Windows with Git Bash (dt.cmd starts
 # it from PowerShell or cmd) or WSL.
 set -euo pipefail
@@ -16,7 +17,7 @@ export AWS_PAGER=""
 ROOT=$(cd "$(dirname "$0")" && pwd)
 SCRIPTS=$ROOT/scripts
 TEMPLATE=$ROOT/template.yaml
-SETTINGS="ENV CIDRS TTL USERS CI_KEY INSTANCE_TYPE VOLUME_GB PARAMS DEBUG OWNER NAME REGION DRY_RUN GRACE_HOURS"
+SETTINGS="ENV CIDRS TTL INSTANCE_TYPE VOLUME_GB PARAMS DEBUG OWNER REGION DRY_RUN GRACE_HOURS"
 STACK=""
 STATUS=""
 STACK_ID=""
@@ -110,19 +111,53 @@ instance_id() {
   printf '%s\n' "$id"
 }
 
-get_secret() {
-  aws_ secretsmanager get-secret-value --secret-id "$1" --query SecretString --output text
+# fingerprint: the certificate's SHA-256 fingerprint (AA:BB:...), empty if there is none yet. The
+# instance sends it, without colons, as the unique ID of its success signal; CloudFormation shows that
+# ID in the status reason of the Instance's signal event.
+# TODO(verify): the status reason contains the unique ID (README, Verification notes).
+fingerprint() {
+  local reasons hex
+  reasons=$(aws_ cloudformation describe-stack-events --stack-name "$STACK" --output text \
+    --query "StackEvents[?LogicalResourceId=='Instance' && contains(ResourceStatusReason || '', 'SUCCESS')].ResourceStatusReason" \
+    2>/dev/null || true)
+  hex=$(printf '%s\n' "$reasons" | grep -oE '[0-9A-F]{64}' | head -n 1 || true)
+  [[ -z "$hex" ]] || printf '%s\n' "$hex" | sed 's/../&:/g; s/:$//'
 }
 
-fingerprint() {
-  aws_ ssm get-parameter --name "/dt-test/$ENV/tls-fingerprint" --query Parameter.Value --output text 2>/dev/null || true
+# stack_param <ParameterKey>: the stack's current parameter value.
+stack_param() {
+  aws_ cloudformation describe-stacks --stack-name "$STACK" --output text \
+    --query "Stacks[0].Parameters[?ParameterKey=='$1'] | [0].ParameterValue"
+}
+
+# check_access: compares the security group's inbound rules with the stack's AllowedCidrs. Prints
+# the result; returns 1 if the group allows anything else (a rule added outside CloudFormation).
+# Caddy on the instance checks the same list again; ./dt cannot see that one.
+check_access() {
+  local sg cidrs rules expected
+  sg=$(output SecurityGroupId)
+  [[ -n "$sg" ]] || return 0
+  cidrs=$(stack_param AllowedCidrs)
+  # One line per rule: protocol|from|to|IPv4 ranges|counts of IPv6 ranges, prefix lists, groups.
+  rules=$(aws_ ec2 describe-security-groups --group-ids "$sg" --output text \
+    --query "SecurityGroups[0].IpPermissions[].join('|', [IpProtocol, to_string(FromPort), to_string(ToPort), join(',', sort(IpRanges[].CidrIp)), to_string(length(Ipv6Ranges)), to_string(length(PrefixListIds)), to_string(length(UserIdGroupPairs))])" |
+    tr '\t' '\n')
+  expected="tcp|443|443|$(printf '%s\n' "$cidrs" | tr ',' '\n' | LC_ALL=C sort | paste -sd, -)|0|0|0"
+  if [[ "$rules" == "$expected" ]]; then
+    echo "Reachable only from: ${cidrs//,/, } (TCP 443; security group $sg checked)"
+    return 0
+  fi
+  warn "security group $sg does not match AllowedCidrs ($cidrs). Its inbound rules:"
+  printf '%s\n' "$rules" "(protocol|from port|to port|IPv4 ranges|IPv6 ranges|prefix lists|groups)" | sed 's/^/  /' >&2
+  warn "remove the extra rules in the EC2 console; CloudFormation only manages the ones it created"
+  return 1
 }
 
 # --- up / preview ---------------------------------------------------------------------------------
 
 # Creation-only settings: they configure the first boot; changing them later would not change
 # the running environment (or would replace the instance), so `up` ignores them on updates.
-CREATE_ONLY_KEYS=" LocalUsers CreateCiApiKey VolumeSizeGb ApiServerImageTag FrontendImageTag PostgresImageTag CaddyImageTag LatestAmiId "
+CREATE_ONLY_KEYS=" VolumeSizeGb ApiServerImageTag FrontendImageTag PostgresImageTag CaddyImageTag LatestAmiId "
 UPDATE_KEYS=" AllowedCidrs InstanceType "
 MANAGED_KEYS=" EnvName ExpiresAt PinnedAmiId "
 
@@ -232,8 +267,6 @@ cmd_up() {
 
   [[ -n "${PARAMS:-}" ]] && read_params_file "$PARAMS"
   [[ -n "${CIDRS:-}" ]] && set_param AllowedCidrs "$CIDRS"
-  [[ -n "${USERS:-}" ]] && set_param LocalUsers "$USERS"
-  [[ -n "${CI_KEY:-}" ]] && set_param CreateCiApiKey "$CI_KEY"
   [[ -n "${INSTANCE_TYPE:-}" ]] && set_param InstanceType "$INSTANCE_TYPE"
   [[ -n "${VOLUME_GB:-}" ]] && set_param VolumeSizeGb "$VOLUME_GB"
 
@@ -270,7 +303,7 @@ cmd_up() {
 
   local owner=${OWNER:-${USER:-${USERNAME:-unknown}}}
   local args=(cloudformation deploy --template-file "$(native_path "$TEMPLATE")" --stack-name "$STACK"
-    --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND
+    --capabilities CAPABILITY_AUTO_EXPAND
     --parameter-overrides "${overrides[@]}"
     --tags project=dependency-track-test "environment=$ENV" "owner=$owner"
     managed-by=cloudformation "expires-at=$expires")
@@ -300,10 +333,11 @@ EOF
   fi
 
   if [[ "$mode" == create ]]; then
-    echo "Creating $STACK in $REGION (expires-at $expires). This returns once Dependency-Track is"
-    echo "running and the accounts exist (the stack allows up to 45 minutes for that)."
+    echo "Creating $STACK in $REGION (expires-at $expires). This returns once Dependency-Track"
+    echo "answers over HTTPS (usually 10-15 minutes; the stack allows up to 45)."
   else
-    echo "Updating $STACK (new expires-at $expires)."
+    echo "Updating $STACK (new expires-at $expires). The instance applies AllowedCidrs and"
+    echo "the expiry time within about a minute."
   fi
   if ! aws_live "${args[@]}"; then
     show_failure
@@ -319,36 +353,25 @@ EOF
     warn "the instance is $state; check again with './dt info ENV=$ENV'"
   fi
 
-  cat <<EOF
-
-Dependency-Track: $(output Url)
-Certificate SHA-256 fingerprint (compare before accepting the browser warning):
-  $(fingerprint)
-Instance stops at: $expires (UTC); \`./dt down ENV=$ENV\` deletes everything.
+  echo
+  echo "Dependency-Track: $(output Url)"
+  echo "Certificate SHA-256 fingerprint (compare before accepting the browser warning):"
+  echo "  $(fingerprint)"
+  check_access || true
+  echo "Instance stops at: $expires (UTC); \`./dt down ENV=$ENV\` deletes everything."
+  if [[ "$mode" == create ]]; then
+    cat <<EOF
 
 Next steps:
-  ./dt cert ENV=$ENV                  save the certificate to certs/$ENV.pem (curl --cacert, CI)
-  ./dt admin ENV=$ENV                 password of the break-glass user "admin"
-  ./dt user ENV=$ENV NAME=<user>      initial password of a tester (change forced at first login)
-  ./dt ci-key ENV=$ENV                API key of team "ci" (BOM upload)
+  1. Log in now as "admin" with the password "admin"; Dependency-Track then asks for a new one.
+     Until you have done that, anyone in the allowed ranges can log in with the default password.
+  2. Create the testers' accounts and the API key for CI uploads in the UI (README, "Accounts").
+  ./dt cert ENV=$ENV     save the certificate to certs/$ENV.pem (curl --cacert, CI)
 EOF
+  fi
 }
 
 # --- down -----------------------------------------------------------------------------------------
-
-# TODO(verify): CloudFormation may leave deleted secrets in a recovery window; remove this stack's for good.
-# Secret names end with the stack's UUID, so other and newer stacks with the same ENV are untouched.
-purge_secrets() {
-  local uuid=${STACK_ID##*/} arns arn
-  arns=$(aws_ secretsmanager list-secrets --include-planned-deletion \
-    --filters "Key=name,Values=dt-test/$ENV/" \
-    --query "SecretList[?DeletedDate && ends_with(Name, '-$uuid')].ARN" --output text)
-  for arn in $arns; do
-    [[ "$arn" == None ]] && continue
-    aws_ secretsmanager delete-secret --secret-id "$arn" --force-delete-without-recovery >/dev/null
-    echo "Removed secret ${arn##*:secret:} from its recovery window."
-  done
-}
 
 cmd_down() {
   need_env down
@@ -365,7 +388,6 @@ cmd_down() {
       --output table >&2 || true
     die "deleting $STACK failed; fix the cause above and run './dt down ENV=$ENV' again"
   fi
-  purge_secrets
   if [[ -f "$ROOT/certs/$ENV.pem" ]]; then
     rm -f "$ROOT/certs/$ENV.pem"
     echo "Removed certs/$ENV.pem."
@@ -395,73 +417,41 @@ cmd_info() {
       --query 'Reservations[0].Instances[0].State.Name' --output text)"
   fi
   echo "Certificate SHA-256 fingerprint: $(fingerprint)"
+  check_access || true
 }
 
+# Downloads the certificate from the server itself and keeps it only if its fingerprint matches the
+# one in the stack events. Works only from inside AllowedCidrs.
 cmd_cert() {
   need_env cert
   require_stack
-  local dir=$ROOT/certs tmp fp
+  command -v openssl >/dev/null 2>&1 || die "openssl is not installed (Git for Windows includes it)"
+  local url host fp dir=$ROOT/certs tmp got limit=()
+  url=$(output Url)
+  host=${url#https://}
+  [[ -n "$host" ]] || die "$STACK has no URL (status $STATUS)"
+  fp=$(fingerprint)
+  [[ -n "$fp" ]] || die "no certificate fingerprint in the stack events yet (setup still running or failed)"
+  # A connection the security group drops would otherwise hang for minutes.
+  command -v timeout >/dev/null 2>&1 && limit=(timeout 20)
   mkdir -p "$dir"
   tmp=$(mktemp "$dir/.$ENV.XXXXXX")
-  if ! aws_ ssm get-parameter --name "/dt-test/$ENV/tls-cert" --query Parameter.Value --output text >"$tmp" ||
-    ! grep -q -- '-----BEGIN CERTIFICATE-----' "$tmp"; then
+  # </dev/null ends the TLS session; tr: Git Bash's openssl is a native Windows program (CRLF).
+  { ${limit[@]+"${limit[@]}"} openssl s_client -connect "$host:443" </dev/null 2>/dev/null | tr -d '\r' |
+    openssl x509 -outform PEM 2>/dev/null | tr -d '\r' >"$tmp"; } || true
+  if ! grep -q -- '-----BEGIN CERTIFICATE-----' "$tmp"; then
     rm -f "$tmp"
-    die "no certificate published yet for $ENV (setup still running or failed)"
+    die "no certificate from $host:443; this works only from inside AllowedCidrs ($(stack_param AllowedCidrs))"
   fi
-  fp=$(fingerprint)
-  if command -v openssl >/dev/null 2>&1; then
-    local local_fp
-    # From stdin and without CRs: Git Bash's openssl is a native Windows program.
-    local_fp=$(openssl x509 -noout -fingerprint -sha256 <"$tmp" | tr -d '\r' | cut -d= -f2)
-    if [[ "$local_fp" != "$fp" ]]; then
-      rm -f "$tmp"
-      die "the certificate ($local_fp) does not match the published fingerprint ($fp); not saved"
-    fi
+  got=$(openssl x509 -noout -fingerprint -sha256 <"$tmp" | tr -d '\r' | cut -d= -f2)
+  if [[ "$got" != "$fp" ]]; then
+    rm -f "$tmp"
+    die "the server's certificate ($got) does not match the fingerprint in the stack events ($fp); not saved"
   fi
   chmod 0644 "$tmp"
   mv -f "$tmp" "$dir/$ENV.pem"
-  echo "Saved certs/$ENV.pem"
-  echo "SHA-256 fingerprint: $fp"
-  echo "Use it with: curl --cacert certs/$ENV.pem $(output Url)/api/version"
-}
-
-cmd_admin() {
-  need_env admin
-  require_stack
-  echo "user: admin   (break-glass account; testers use their own accounts)" >&2
-  get_secret "$(output AdminPasswordSecretArn)"
-}
-
-cmd_user() {
-  need_env user
-  [[ -n "${NAME:-}" ]] || die "set NAME=<username>, for example: ./dt user ENV=$ENV NAME=alice"
-  local re='^[a-z0-9][a-z0-9._-]{0,63}$'
-  [[ "$NAME" =~ $re ]] || die "invalid NAME '$NAME'"
-  require_stack
-  local map password
-  map=$(get_secret "$(output UserPasswordsSecretArn)")
-  if command -v jq >/dev/null 2>&1; then
-    password=$(printf '%s' "$map" | jq -r --arg u "$NAME" '.[$u] // empty')
-  else
-    # The instance writes {"name": "<alphanumeric password>", ...}.
-    password=$(printf '%s' "$map" | tr -d '\n' |
-      sed -n "s/.*\"${NAME//./\\.}\"[[:space:]]*:[[:space:]]*\"\([A-Za-z0-9]*\)\".*/\1/p")
-  fi
-  [[ -n "$password" ]] || die "no initial password for '$NAME' (is the user in LocalUsers?)"
-  echo "user: $NAME   (initial password; Dependency-Track asks for a new one at first login)" >&2
-  printf '%s\n' "$password"
-}
-
-cmd_ci_key() {
-  need_env ci-key
-  require_stack
-  local arn key
-  arn=$(output CiApiKeySecretArn)
-  [[ -n "$arn" ]] || die "$STACK was created with CreateCiApiKey=false"
-  key=$(get_secret "$arn")
-  [[ "$key" != PENDING_SETUP ]] || die "the CI API key has not been created yet (setup still running or failed)"
-  echo "API key of team \"ci\" (BOM_UPLOAD, PROJECT_CREATION_UPLOAD); send it as header X-Api-Key" >&2
-  printf '%s\n' "$key"
+  echo "Saved certs/$ENV.pem (SHA-256 $fp, matches the stack events)"
+  echo "Use it with: curl --cacert certs/$ENV.pem $url/api/version"
 }
 
 cmd_console() {
@@ -558,17 +548,13 @@ Usage: ./dt <command> [KEY=VALUE ...]
        .\dt.cmd <command> [KEY=VALUE ...]   on Windows, from PowerShell or cmd (quote values with commas)
 
 Environments (one CloudFormation stack dt-test-<ENV> each):
-  up ENV=x CIDRS=a.b.c.d/nn[,...] [TTL=72] [USERS=u1,u2] [DEBUG=1]
+  up ENV=x CIDRS=a.b.c.d/nn[,...] [TTL=72] [DEBUG=1]
                          create, or update: extend TTL, change CIDRS or INSTANCE_TYPE
   preview ENV=x ...      show the change set of 'up' without executing it
   down ENV=x             delete the environment and all its data
   list                   all dt-test-* stacks with their expiry
-  info ENV=x             stack outputs, instance state, certificate fingerprint
-Access:
-  cert ENV=x             download the certificate to certs/<env>.pem
-  admin ENV=x            password of the break-glass user admin
-  user ENV=x NAME=u      initial password of a tester
-  ci-key ENV=x           API key of team ci
+  info ENV=x             stack outputs, instance state, fingerprint, security group check
+  cert ENV=x             download the certificate to certs/<env>.pem (from inside CIDRS)
 Debugging (there is no shell access to the instance):
   console ENV=x          serial console output: boot, cloud-init, end of a failed setup
 Maintenance:
@@ -579,16 +565,14 @@ Maintenance:
 
 Settings (arguments only; variables in your shell are ignored):
   ENV            environment name: 1-24 lowercase letters, digits and hyphens
-  CIDRS          IPv4 ranges allowed to reach port 443, comma-separated (required when creating)
+  CIDRS          the only IPv4 ranges that reach the dashboard (TCP 443), comma-separated;
+                 required when creating, replaces the list on an update
   TTL            hours until the instance is stopped (default 72; run 'up' again to extend)
-  USERS          testers to create, comma-separated (creation only)
-  CI_KEY         true/false: team "ci" with an API key (creation only, default true)
   INSTANCE_TYPE  t4g.large (default) or t4g.xlarge
   VOLUME_GB      root volume size in GB (creation only, default 40)
   PARAMS         parameter file in the format of params.example.json (settings win)
   DEBUG=1        keep a failed stack for inspection (--disable-rollback)
   OWNER          value of the owner tag (default: your login name)
-  NAME           username for 'user'
   REGION         AWS region (default eu-central-1); credentials come from the usual AWS CLI settings
 USAGE
 }
@@ -610,9 +594,6 @@ main() {
     list) cmd_list ;;
     info) cmd_info ;;
     cert) cmd_cert ;;
-    admin) cmd_admin ;;
-    user) cmd_user ;;
-    ci-key) cmd_ci_key ;;
     console) cmd_console ;;
     destroy-expired) cmd_destroy_expired ;;
     build) cmd_build ;;

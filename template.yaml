@@ -13,8 +13,6 @@ Metadata:
     ParameterGroups:
       - Label: { default: Environment }
         Parameters: [EnvName, ExpiresAt, AllowedCidrs]
-      - Label: { default: Accounts }
-        Parameters: [LocalUsers, CreateCiApiKey]
       - Label: { default: Instance }
         Parameters: [InstanceType, VolumeSizeGb, LatestAmiId, PinnedAmiId]
       - Label: { default: Container images (pinned tags) }
@@ -28,9 +26,10 @@ Parameters:
     ConstraintDescription: 1-24 lowercase letters, digits and hyphens; no leading or trailing hyphen.
   AllowedCidrs:
     Type: CommaDelimitedList
-    Description: IPv4 ranges allowed to reach https://<elastic-ip> on TCP 443, e.g. 203.0.113.0/24,198.51.100.7/32.
-    AllowedPattern: ^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12]?[0-9])$
-    ConstraintDescription: Each entry must be an IPv4 CIDR such as 203.0.113.0/24.
+    Description: The only IPv4 ranges that reach https://<elastic-ip> (TCP 443), e.g. 203.0.113.0/24,198.51.100.7/32.
+    # Prefix /1 to /32: a /0 range would open the environment to the whole internet.
+    AllowedPattern: ^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12][0-9]|[1-9])$
+    ConstraintDescription: Each entry must be an IPv4 CIDR with a prefix from /1 to /32, such as 203.0.113.0/24.
   ExpiresAt:
     Type: String
     Description: When the instance is stopped (UTC, YYYY-MM-DDTHH:MM:SSZ). Set by ./dt from TTL.
@@ -66,17 +65,6 @@ Parameters:
     Description: Tag of the official caddy image.
     Default: 2.11.9-alpine
     AllowedPattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
-  LocalUsers:
-    Type: CommaDelimitedList
-    Description: Usernames of testers to create (team "testers", password change forced). Empty for none.
-    Default: ""
-    AllowedPattern: ^([a-z0-9][a-z0-9._-]{0,63})?$
-    ConstraintDescription: Usernames use lowercase letters, digits, dots, hyphens and underscores.
-  CreateCiApiKey:
-    Type: String
-    Description: Create team "ci" (BOM_UPLOAD, PROJECT_CREATION_UPLOAD) with an API key in Secrets Manager.
-    Default: "true"
-    AllowedValues: ["true", "false"]
   LatestAmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Description: Amazon Linux 2023 ARM64 AMI.
@@ -90,7 +78,6 @@ Parameters:
     AllowedPattern: ^(ami-[0-9a-f]{8,17})?$
 
 Conditions:
-  CreateCi: !Equals [!Ref CreateCiApiKey, "true"]
   HasPinnedAmi: !Not [!Equals [!Ref PinnedAmiId, ""]]
 
 Resources:
@@ -206,117 +193,6 @@ Resources:
       AllocationId: !GetAtt ElasticIp.AllocationId
       NetworkInterfaceId: !Ref NetworkInterface
 
-  # --- Secrets (deleted with the stack). Values are generated or written on the instance. ----------
-  # TODO(verify): whether CloudFormation deletes them at once or with a recovery window is not
-  # documented; `./dt down` force-deletes any of them left in a recovery window.
-
-  AdminPasswordSecret:
-    # checkov:skip=CKV_AWS_149:AWS managed key aws/secretsmanager on purpose - a customer managed KMS key costs
-    # extra and can only be deleted after a 7-30 day waiting period, so it would outlive the environment.
-    Type: AWS::SecretsManager::Secret
-    DeletionPolicy: Delete
-    UpdateReplacePolicy: Delete
-    Properties:
-      Name: !Sub
-        - dt-test/${EnvName}/admin-password-${StackUuid}
-        - StackUuid: !Select [2, !Split ["/", !Ref AWS::StackId]]
-      Description: !Sub "Break-glass admin password of https://${ElasticIp.PublicIp} (user admin)"
-      GenerateSecretString:
-        PasswordLength: 32
-        ExcludePunctuation: true
-        RequireEachIncludedType: true
-
-  UserPasswordsSecret:
-    # checkov:skip=CKV_AWS_149:AWS managed key aws/secretsmanager on purpose - a customer managed KMS key costs
-    # extra and can only be deleted after a 7-30 day waiting period, so it would outlive the environment.
-    Type: AWS::SecretsManager::Secret
-    DeletionPolicy: Delete
-    UpdateReplacePolicy: Delete
-    Properties:
-      Name: !Sub
-        - dt-test/${EnvName}/user-passwords-${StackUuid}
-        - StackUuid: !Select [2, !Split ["/", !Ref AWS::StackId]]
-      Description: Initial passwords of the LocalUsers (JSON map username -> password), written by the instance
-      SecretString: "{}"
-
-  CiApiKeySecret:
-    # checkov:skip=CKV_AWS_149:AWS managed key aws/secretsmanager on purpose - a customer managed KMS key costs
-    # extra and can only be deleted after a 7-30 day waiting period, so it would outlive the environment.
-    Type: AWS::SecretsManager::Secret
-    DeletionPolicy: Delete
-    UpdateReplacePolicy: Delete
-    Condition: CreateCi
-    Properties:
-      Name: !Sub
-        - dt-test/${EnvName}/ci-api-key-${StackUuid}
-        - StackUuid: !Select [2, !Split ["/", !Ref AWS::StackId]]
-      Description: API key of team "ci" (BOM_UPLOAD, PROJECT_CREATION_UPLOAD), written by the instance
-      # Placeholder until the instance stores the real key; must match setup-accounts.sh.
-      SecretString: PENDING_SETUP
-
-  # --- Non-secret parameters, written by the instance --------------------------------------------
-
-  TlsCertParameter:
-    Type: AWS::SSM::Parameter
-    Properties:
-      Name: !Sub "/dt-test/${EnvName}/tls-cert"
-      Description: Self-signed certificate (PEM) of the Dependency-Track test environment
-      Type: String
-      Tier: Standard
-      Value: PENDING_SETUP
-
-  TlsFingerprintParameter:
-    Type: AWS::SSM::Parameter
-    Properties:
-      Name: !Sub "/dt-test/${EnvName}/tls-fingerprint"
-      Description: SHA-256 fingerprint of the self-signed certificate
-      Type: String
-      Tier: Standard
-      Value: PENDING_SETUP
-
-  # --- Instance role: this stack's secrets and parameters only, no Systems Manager access ----------
-
-  InstanceRole:
-    Type: AWS::IAM::Role
-    Properties:
-      Description: !Sub "Dependency-Track test environment ${EnvName}"
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal: { Service: ec2.amazonaws.com }
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: dependency-track-setup
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Sid: ReadOwnSecrets
-                Effect: Allow
-                Action: secretsmanager:GetSecretValue
-                Resource:
-                  - !Ref AdminPasswordSecret
-                  - !Ref UserPasswordsSecret
-                  - !If [CreateCi, !Ref CiApiKeySecret, !Ref AWS::NoValue]
-              - Sid: WriteGeneratedSecrets
-                Effect: Allow
-                Action: secretsmanager:PutSecretValue
-                Resource:
-                  - !Ref UserPasswordsSecret
-                  - !If [CreateCi, !Ref CiApiKeySecret, !Ref AWS::NoValue]
-              - Sid: PublishCertificate
-                Effect: Allow
-                Action: ssm:PutParameter
-                Resource:
-                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TlsCertParameter}"
-                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TlsFingerprintParameter}"
-
-  InstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Properties:
-      Roles:
-        - !Ref InstanceRole
-
   # --- The instance ------------------------------------------------------------------------------
 
   Instance:
@@ -326,12 +202,20 @@ Resources:
       - DefaultRoute
       - SubnetRouteTableAssociation
     CreationPolicy:
-      # Signalled by the user data once Dependency-Track is healthy and the accounts exist.
-      # TODO(verify): a failure signal's unique ID ("failed-<step>") appears in the stack events.
+      # Signalled by the user data once Dependency-Track is healthy. The unique ID of the success
+      # signal is the certificate's SHA-256 fingerprint (64 hex digits), which ./dt reads from the
+      # stack events; a failure signal's ID is "failed-<step>". Helper scripts need no credentials.
+      # TODO(verify): the signal's unique ID appears in the status reason of the stack event.
       ResourceSignal:
         Count: 1
         Timeout: PT45M
     Metadata:
+      # Read every minute by files/dt-sync.sh with cfn-get-metadata (no credentials needed): Caddy
+      # answers only AllowedCidrs (behind the security group), the instance powers off after ExpiresAt.
+      # TODO(verify): updates from `./dt up` arrive within a minute (README, Verification notes).
+      DtSync:
+        ExpiresAt: !Ref ExpiresAt
+        AllowedCidrs: !Join [" ", !Ref AllowedCidrs]
       AWS::CloudFormation::Init:
         configSets:
           setup: [install, run]
@@ -341,27 +225,17 @@ Resources:
               mode: "000600"
               owner: root
               group: root
-              content: !Sub
-                - |
-                  # Written by cfn-init from the stack; read by bootstrap.sh and setup-accounts.sh.
-                  STACK_NAME='${AWS::StackName}'
-                  AWS_REGION='${AWS::Region}'
-                  ENV_NAME='${EnvName}'
-                  PUBLIC_IP='${ElasticIp.PublicIp}'
-                  EXPIRES_AT='${ExpiresAt}'
-                  APISERVER_IMAGE_TAG='${ApiServerImageTag}'
-                  FRONTEND_IMAGE_TAG='${FrontendImageTag}'
-                  POSTGRES_IMAGE_TAG='${PostgresImageTag}'
-                  CADDY_IMAGE_TAG='${CaddyImageTag}'
-                  ADMIN_PASSWORD_SECRET_ARN='${AdminPasswordSecret}'
-                  USER_PASSWORDS_SECRET_ARN='${UserPasswordsSecret}'
-                  CI_API_KEY_SECRET_ARN='${CiSecretArn}'
-                  TLS_CERT_PARAM='${TlsCertParameter}'
-                  TLS_FINGERPRINT_PARAM='${TlsFingerprintParameter}'
-                  LOCAL_USERS='${Users}'
-                  CREATE_CI_API_KEY='${CreateCiApiKey}'
-                - Users: !Join [",", !Ref LocalUsers]
-                  CiSecretArn: !If [CreateCi, !Ref CiApiKeySecret, ""]
+              content: !Sub |
+                # Written by cfn-init from the stack; read by bootstrap.sh.
+                STACK_NAME='${AWS::StackName}'
+                AWS_REGION='${AWS::Region}'
+                ENV_NAME='${EnvName}'
+                PUBLIC_IP='${ElasticIp.PublicIp}'
+                EXPIRES_AT='${ExpiresAt}'
+                APISERVER_IMAGE_TAG='${ApiServerImageTag}'
+                FRONTEND_IMAGE_TAG='${FrontendImageTag}'
+                POSTGRES_IMAGE_TAG='${PostgresImageTag}'
+                CADDY_IMAGE_TAG='${CaddyImageTag}'
             # files/* as gzip + base64 (plain text would push the template over 51,200 bytes).
             /opt/dependency-track/docker-compose.yml.gz:
               encoding: base64
@@ -369,7 +243,7 @@ Resources:
               owner: root
               group: root
               # BEGIN EMBED files/docker-compose.yml (written by `./dt build`; edit the source file)
-              content: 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
+              content: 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
               # END EMBED files/docker-compose.yml
             /opt/dependency-track/Caddyfile.gz:
               encoding: base64
@@ -377,7 +251,7 @@ Resources:
               owner: root
               group: root
               # BEGIN EMBED files/Caddyfile (written by `./dt build`; edit the source file)
-              content: H4sIAAAAAAACA2VUTW/bMAw9x7+CQHdohzrO1h66FCiQOQEabCuCxQV2CzSJjrXKkifJXd0i/32k3H10uzgWTT7yPT7lCKqPW4joW21F1M5C7TzEBmGJHVqFVg555YW8o6QQAe299s62aOM0O4K1DVEYgwq+DiBrm2urI4gAhetiof5ARIYoSqHUUGuDU9jcvv+4LnfrDUjXYoDauzb1LV3buYCQ0rKnbHIENw4W5afVKVgH11W1ya/4uQWPSnuUEYwOES16oPk75yNczOYJTKKPutZSRAQdIKCp86D3FtU0m4g+ul0TYxfA1fVzI6FICVhs1pcEb5xIzDxRF4Rk9yOqs1Fo6scgKf+5vjSahAmUJCJnWR6O6oklMScUHsEq5rG9WVO1wlr0Ju6C1fD06rcmh2wS0N+jD0ACEHBFXQPK3us4wN67viOqZgBHAgeoyg2cn5+dQhj1Kc7g+Ha5OWHKNBn1mXTeRSedCdC8geZtNjlkhyxL5OdFMadq7hTpe4FRFpIXVdCxYAWnHbb/xu9w4HCWTWi/TiE8hqhg/6g7CjUoFG0j3yYSGUvzebWtWFY41laaXrGWheh0wSzZd4J0SQHmRL/Tb8HZkylcozCxSZ9bjF7LAMdpx+9ms9kJCI8kJxnzgV3Da20o1eCI9Trp55Gb4I5EeBiA4qO484vZxYyV4PlWFBhiw2OhCcktvOpAAYN5J/bIFrVks796/A/+K+cF9kJKXr1xZB/30kEcnEK6FyCMJ93YbUpIctGij43z+nG8lyxA6dydxkvGZBSWk/YAz3K7Gso19B27NkDb03VNylAh+YVcyjU8BGp6Y/PygTnQnW/JsXTl6J8gRYjW955cfzVih6sv+aLT+Qfk8TojJNJGl4uyWi05+4cXHfDC6HAYzfUTGCiMaFoEAAA=
+              content: H4sIAAAAAAACA21Va28iRxD8DL+idY4UHBkWP6Q4WDqFgKND8Z2R4ZJ8Q8Nsw05YZiYzs+awxX9P9S5n3yOyBdrZnurq6urmhOZ3M0octsaqZJyllQuUCqYxe7Y5W73vzoPSGwTFRGwfTXB2yzb12ic0sTGpsuSclnvSK9s11iRSkTLnU5a/QiSByEYqz/crU3KPph9/u5uMFpMpabflSKvgtnXekdt6F5kk7AwpxvPF8O7u/q/b8WI0GT/MmkgkdTvOu9rkIfbAijq7YFJiK0zy1I17q3uxeMUFUb35MdKwuTmSi6e99nO7dUIfHA1H72/PyDp6N59Pu2/lc0aBcxNYJypNBDQHgkDehUTX/UGNqjkkszJaJSYTKXK56kaztpz32i1VJbcoUvKR3Gp1TKRySE3D6eQG8KVTtXQB2iog2XWD6mxSBvkEpI4/3h+VBspHBKkkUVbI4T5khLRAEQo2lzpmHya4nfNKVWVaRGvo+YcX0Q/tVuTwyCESBADwXBRiXUHDPa2DqzxKLffk0MFI89GUrq4uzyg2+mSX1Pk4np5KyWCGPC0fXHLalZGKcyou2q1D+9Bu18UPsmyA25Ip4X3GSWdanJDhMRMFe563355veC/HbSl7xqg1J10wfLjkwuAhfcd40FCWF0d7UFB2DXOtGaa0+I87aFoXKx0FfUHnT17BpmgEw/xMXoWITtyQWZGRIOKtT/uzBr72MHzkdpZK5/xSZiPwFv2KZ43ddoXRhfAQ9Mip8ohvyKsQzCMYdZbOpYip8GLSUEFkSWWjyRk3kfPFA7hrOe1c2JBVGBWvNMO40rT78X0HTTSr/emAdO2Nzz5AjiYXVVYXIkNOO5NqWjR8PwHq2OkNLN15uB2Oxfx/CpJYWdaAdZh3SfOrq1LNCidSJ84XxsNM3w7mgc4vfu718XeeXV7UbgfdnLYqofYwgHlCelVZeDh8BAK7vGRaluATa4/JDvEe9cDpjhgl7tGVVIDOMfiFldgX9Xrxx5vfXViaHBtnQM9HqoWL6SA9FPoYpP9xh1s1in+5297QVf9STNxuYX85JHqKKaf1k/E4KljlIN6d1TNUW/ThdjaXqaaOsbqschnlTHmTyZCJoODdHMhI4bv3T3T2tEfvWJVoi7zecgpGwxz1ivml3++foomN8jAptmL+qkCN9dOxfknCC8zgpz2UM81sD6771/2mhhO6FRFRJmhxGetlVU8QDkruerVm8a7Flvsix/fgn2O+wh5qLZundGtp11cLTA57zcxA9gDdZNnlSmOJDatUuGCeGsOJACPnNoZvBLO2KeTEGqCj3OjTaEKVl6UZaVthgGtlcBHr6thbIcFGfIUy5EFqgOHgQvlJwS9dfYKy/q2wdN822PHt392hN90/WOj5EiOGjo6Ho/ntWKJ3GFSShuHh0Oy2/wBniPWxOgcAAA==
               # END EMBED files/Caddyfile
             /opt/dependency-track/bootstrap.sh.gz:
               encoding: base64
@@ -385,38 +259,41 @@ Resources:
               owner: root
               group: root
               # BEGIN EMBED files/bootstrap.sh (written by `./dt build`; edit the source file)
-              content: H4sIAAAAAAACA61aeXfbxhH/H59iAlMRGQu8dDlMoIaRaJu1Dpak3aY5+JbAkkSFy1hAEiOzn70zuzhJ2kn76rxIwGJ3dnaO3xyrF1+15o7fmjOx0l7AhMcCkhAYXPGQ+zb3rbUxjZh1D6fNbvMJYi5i4P6DEwW+x/0YAh/6Hvsdf107fvIE3Xb3GOos8s5OGk3tBdIc+iJmrsttmK/BWviG4zsxMAGtIIxbdrFPTPu05kEQC3wMm2IFzLchSnzcxeK0JMKPTZiuOCSCR2CzmOEO8Yr7IJCMkPSFs/SZ+x2xtmCOm0QccEP1HafKQeRGxDyERRR4UHvdH16/Hw9mr4fXA9qGZikqhwLpJ77zMeEwvJL8WEHocDUHSUKwwEdHgLAiJ4wPBQRJHCYxxIEiwyOHubjIF4HLmzB44NFa7W2tuHUv4HHFYtyEuRFn9hr4kyNicQQioJP7jr9UdCR5YEvm+EDbsQVH+UpZpN98jrQhjBwflSi4FfEYHpibcKEUcR1YyAlpkIg+OvEKWYX+3yc9uJrOJtP+5bvZ4PbDEb31R6PZ1XAsn6/60/5sfHc3PYK30+loMhvdjackCqRJC98NR7O3dxN8Gkzfj8wO1MW9E4LtL1pijSf17NZl4IWBQD0oW2CxE/gNCJDfyLG5PKDNFyxxY+RVIN/GgCcBhE7ISVta4jFxD+3zc03L+TRrz2W2e0aLx9auPeGG1n0TTXajpYdSC9MXXLbPDDdafmo1PX/FBQ8sarnOfM+iQj64qnjpGScnxxutbGaKankECaPCd4gaKI4kbKaWvNFI6IF1j5rOhSrAD2IIcTJbomEvgmjXJ5XXhG6yRPuxAg8tWNq+okVmu1g4Fpoq0rcUYWNOpuYhTajrge+uyYpjtD9l/OkswFksWuuNI1SX7ys3d9ACPdSmY7DIWqHabf4EtrNE22tql3c3o7vJYPZhMJ4M727N0+arZicf/XF4Oxve9N8MTN2WvLVK7PQeas9byzc/iBXrnp71js/n7Nw+fWV3OufnvNNm7JR15na7fXrM2Pxs/so64e1vF932onuyOF10z+enZ69O5vbJcbtzdmLN9ZyF0fX7N8Nbs5UI1DM5jdJ2yo3rGEqMIh0yUgY1DVdP34wHk9n74ZV53gb57wXo+DVeRlzoKAkpu2yg943BXBQbV3JGCx1OBmM8maTQabfbkkBhE8qmWeggrpC3o8UIQiya2mtrl4PxdHbTHyP7aLE/TczjNq23eBQ7qF4Wc0IEx3biNZiIa7HjwuApdJCVfgwvFZJ5LMLTadrl+/F4cEsuNhiZ6EZRrGlusKw34FmhzAIODwTYsZFjdg8OxC/+Iei1uk2bGQm8PPjJOPCMA3t68LZ3cNM7mPyzoeOEb3S4+Lr7HWw0AkNJtLJhrfMd4G6g0+ce1Do6zdUCf4agEUS0QAOQ6oHIMmt/0eik0lkMZlkBHk5QCIm4FUSI/GSSwaN/BF6AASHEYZShAuJ6Nt9gtufglPydogxicbPZxGAG4Czg55+R9zKjOnxl5gvg0yf4CgyBc8qurcOvv34nw5RGFlEIT8mqSu5ie233AkHhoeUnrkv04yjhSGbhyOOjgGj24IpMS57msELvEOoYUWL0VsTZWmQ1dCmnS+XJaEGoWAwJUPeDzL1xEOmKHjGMPs/87IOMt2lIaWyF4VJYlBuUQ+OXIuKRHJPoYvN5slxSbLJWDJHElRxEKcCBWHEUAEqaC/F5ZZj/ht/q0liN/Dji0yqOQ2HIgPsp01WjVtVKhmehAAO90sWfiKQei+EwZnOXw/Nzc4Je51h8s/klpjcUXSI2m0Oy5C+pSWpAR+nr2kYjP4HMjGEwHhOkY6zGtOB7FmO4DGNxAd/b3GVrBH88hU3vyJ6HMRdN8UKTsysekC1EtwG50qx1wTc7OEGsnEUMXXxS/q7XfkBXsgN5aBRive7DhZlTaDRKMgFiLIl86MhXeZjU6tL5UPNbtWxtmlqRt5LPQF0yShpF46k9S8Y2Qpog8uVytFa9JkfVkG/WiJuX0Gk0cMAOfI4C01LNSIxQkJsryzDCKPgXt2LDRhCz4gClqNfS2K6DsSjettC6ufZcPRXGhoCN2TOU9cJZpoJVOZocUdBC9idNCHOzJLK4meubZsshpJcnJHSkHg48Y4Y1Gw/eYKzq/WVDWz6P3v94PbycDUfZwOAfoyHFjf40G5leT2YSzUf9cf+mPPp6ePtmMB6Nh7elj/leeQCRMXQ27b/J1r4e391OB7dXu1/ysLXz5bJ/dfVTdZgUkqZxsxWGsVmad4iy2LIxKbhbzGS5F2A4UM4r3Rr6N0MyTfS2yeQG+kssJo4wF3YwXUD/dDHv50vMhFHXNFvuSEVAvIqCZLnC+kSmi/AWWZC73DAfd5Q1yaVUWhLJNBMwK6agK1dVSEUIP7BiElwmMlEVKRXMonnkOULgeok1mGffXd3VMeI6i3UjPcC1rHWKc6iqhj6NRzfAZAZmCOEZjA4H9fGgf3UzOIIPRIWCMXGHmRuBqcKzKPTA+Li7tIQs3YuvOyUHVbhxCp1TyrelnB/QK9Y7NDIoegF9F0sLEQfIMUK72sDJazSBqSEEhLvwyNZHsuK5R0eVx5MZI/oPefSc0mrSt5ScFbsgc3TD8IPHPzxBCSDx2AUJB0OwFTt0BONj4mAhsE2pdHYJQ7nxyKII8c3NyiZd28Ivef4tgaUHJ4mlyPKvjxBgtiWEWzkc92UMUMdTU8ueUIKoAjpU2qqSxVLAqm9hGFoVGRrSFqsgivcFEsyYTJNiXTX33cor0rO2t8/abWeHC4kmWlhBKU+39ZKO8rBiOTY+40+z4BrL1Jjvp+AjYBNw51K1wfCwbDs9lcd2Ip955aUq0dZlQMjIU0jADXtbcK3vLGvGXlhaGHlq4dY5rJUX2BkL+wl4DypO7Pm6yyvO/zNK/ILCyGww/QxZxGcokgpuZkHMkdC5V4x5IarvmYH1ghHgpHIhglFwuTNUotPKqxMFD6MhpMUF5XU9eDd4hwiwpqq8Tr9bDQkKykAWGO8JTCJZJaYPLYVnn+GtUuNI5toVdvLi5jMHLM+NXVE9i8Vse71nqEVn2TeuAnz1i+qdiD37n/5PAk7pVQT9OcJ/JJ2MVklKaE/2HMOwEI9Y6VTMaW5kw7lLh0vzS7y1Smt0wF3ML+5emZ5jXFoChcstgFJfDZ/8x8U0u7/fDhtby1KoJxXOGfqaapHBHGsKquqy/ZUxUgFLkTsLAJ9LYWUvzAvlG/5GgPPuKYvdK+1m6ZjNf8h/ekMuTWMFROQTxoo/wXGXSrgUW0qKRi2f/Bfmk8JPmMUxT4FUSjeN5Xc+9WHCNeUrpfKNqrIj4Myi8pfZMnLJEmu+RqliRZM4dppyfAUWnjlXl15D1eplle1jf7+RFusVg5S5F42HSmgshotQg2Pmlm+3aLAZck8nBNr5imPyY2538hi0Roevv1ZvOIesCd8r6no6bX8LhuPn8zGuUzdU1YhUvL46o+OWQvGfpcCfYhDJnIqSvhvfUsT7BGjXoQy8wxH0bTuiNLhUB2x+qenbmQ1lXVn3V1q8rIwLydGxuSt4yZ4pN+GqnYPgvRaqqAoezXI7RijDTeeVPiEU6bWiEtGLuUSLSrN6RtyQW71EIR1/+20DWkpaDTW7Xqf5cAE4QAmMXN2uEJITXsJ2uyolII8v8ww6MsNw5C5kVx/z03IrixqdWEPVcjEeqe6W/FCTe9CPqgOR0fj8UU/1Jp+rnsw/gqG0i99wOnALjBAfAix3uYVIGzEPU86ZlSAE9sLI8Xj39OyhgxYnW5FkCjZK6ZcUgAzJii45QjshSklcZsVQ7zk/xUoyJNBbd+bOfcz2TUzr8tYsJFEigWGOTFKv2qRZEdye6Yi0joWVFPX16EbBtCInRrm7R5f93uv+9WSwZxGe6L3ADKCYbDtLBwFkQrcpCMN8zyL8QUez32WLVWjpJ/Gq0vxSXRqVz53JRCATYOXLycmOarMMr6R7woXKt0L4qUPnIBYmc9cRq9lnwCz9bPwPoLZA++aRbAfK3fI39JE/xJnS9NzwPoFFn2wTP3cbqnClVn3JaShOUdQsL2fUEaVjWOk1QeQ80FwyfnWr5HL2kF56ZfWzqovHWGNQ38+iyxwY9m9wcRCypapuZQdwu+SOnOUK91xktb28oUnrCuKtmZcunS502sAesbITHnIYG9L3OK00DGoQBCSXosGiU4GmaoxqAyUzO8OI1yGHCTKN0GIYxPUj2ipVdrKxCTplEb1WK5V2xfz+P1ztNHD+C+ZqJbXtVGyEmiVNT972DTKK0pIeVAiQdcsNsvp1hoCyr4bF4dymPe7NvDnVTfIBTZU93sNh67cb7k0D9PVeC56VXeH/9VoXw0On3T1pbA6hhcZhtXCh4y8CZZ9vmbvI7AQ/UAOP4Ft2WIpSpP7XDzew4iwEE161D9QCFjeOYKSyxsnfrkE4v9P1FzUpaHkkb5sQGDDhuSjagHQXqBz9++8Hd6+1PS0zs7ZnUNttoJm13TFtt5tm1nbHtK3WmlnbGtBycC7BeuWCsXjWyheUZgE3pbPdDG7uxj9R7FVqQ6V0Gw2v4BatZTy4mv34/vVrrFUrE181Gjc/FjMHOONyOvwwmF32L98OZpPhPwel+d/Acb6G5FtA7K4GqmPSHmXvfiYxoYqyrmvISzJR6mwct4u2vWxtqK5Rtmj7HkAa3N8ZwZ/qhXN5G18kzlg8ZJfuhJNocG68WkNd/tkA1uqxIqmu3QTmih7DamOpOo2qjZfxk4SytjMecbv0lxFjpkDY3em22zI9pmRzJi8nymct3VakEK56npdUsUrG1D3K3qwI8/4nZsWY7DOBuZPlOtQce6SW6pEsmSRQu0EQUgevJzdQ5DCdoXvBJW6GpWPA1bWyi3V/FcNlXZFep8HAZZiZWpiHNYuol0TuDCOdWTcMixFv8PkYaJB+fOrgx7IyylvjJyfHvU73vNnG/zq9krXLyktZAOofoZj2QwsTE6pOioTdMDz2JGVOk/Tac8bXzz/8Su1tKWZC+nxPqmtbaSdHzzc5+//uoayc7iln2VVUWfnZGL6X/7zBLN8sVP4qo5xf6KW/0MDxkszSEFM43M5NqeTLQz/IL5byG5FS8/J59y8+ekZ7I29BO1vV/r5bgsqX7OI8rWfLXTFq7BVNDfKrSnq1JyfD0Z1YJoWa44lsB+YeR98qWsg0gBESSXPaNCsaKheyWazdSckJPeTf8GDA2VV8Ll956aT9Bz0M/N15JQAA
+              content: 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
               # END EMBED files/bootstrap.sh
-            /opt/dependency-track/setup-accounts.sh.gz:
+            /opt/dependency-track/dt-sync.sh.gz:
               encoding: base64
               mode: "000600"
               owner: root
               group: root
-              # BEGIN EMBED files/setup-accounts.sh (written by `./dt build`; edit the source file)
-              content: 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
-              # END EMBED files/setup-accounts.sh
+              # BEGIN EMBED files/dt-sync.sh (written by `./dt build`; edit the source file)
+              content: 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
+              # END EMBED files/dt-sync.sh
         run:
           commands:
             01-unpack:
               cwd: /opt/dependency-track
               command: >-
-                for f in docker-compose.yml Caddyfile bootstrap.sh setup-accounts.sh;
+                for f in docker-compose.yml Caddyfile bootstrap.sh dt-sync.sh;
                 do gzip -dc "$f.gz" > "$f" && rm -f "$f.gz" || exit 1; done;
-                chmod 0644 docker-compose.yml Caddyfile && chmod 0700 bootstrap.sh setup-accounts.sh
+                chmod 0644 docker-compose.yml Caddyfile && chmod 0700 bootstrap.sh dt-sync.sh
             02-bootstrap:
               command: /opt/dependency-track/bootstrap.sh
     Properties:
       # TODO(verify): `./dt preview` on an existing stack shows no replacement when PinnedAmiId is set.
       ImageId: !If [HasPinnedAmi, !Ref PinnedAmiId, !Ref LatestAmiId]
       InstanceType: !Ref InstanceType
-      IamInstanceProfile: !Ref InstanceProfile
+      # No instance profile: nothing on the instance has AWS credentials. The CloudFormation helper
+      # scripts work without them (CloudFormation checks that the instance belongs to the stack).
+      # A shutdown from the operating system stops the instance; files/dt-sync.sh uses that.
+      InstanceInitiatedShutdownBehavior: stop
       NetworkInterfaces:
         - NetworkInterfaceId: !Ref NetworkInterface
           DeviceIndex: "0"
       MetadataOptions:
         HttpEndpoint: enabled
         HttpTokens: required
-        # Containers sit one network hop further away and cannot reach the instance credentials.
+        # Containers sit one network hop further away and cannot reach instance metadata.
         HttpPutResponseHopLimit: 1
       BlockDeviceMappings:
         # TODO(verify): root device name of the AL2023 ARM64 AMI (expected /dev/xvda), see README.
@@ -433,8 +310,8 @@ Resources:
         Fn::Base64: !Sub |
           #!/bin/bash
           # Installs the CloudFormation helper scripts, applies AWS::CloudFormation::Init (files, then
-          # /opt/dependency-track/bootstrap.sh) and signals the CreationPolicy. A failure is signalled
-          # with the failed step as unique ID ("failed-<step>"), visible in the stack events.
+          # /opt/dependency-track/bootstrap.sh) and signals the CreationPolicy. The unique ID, visible in
+          # the stack events, is the certificate fingerprint on success and "failed-<step>" on failure.
           set -u
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
             dnf install -y aws-cfn-bootstrap && break
@@ -443,9 +320,11 @@ Resources:
           done
           /opt/aws/bin/cfn-init -v --stack ${AWS::StackName} --resource Instance --configsets setup --region ${AWS::Region}
           rc=$?
-          if [ "$rc" -eq 0 ]; then
-            /opt/aws/bin/cfn-signal --exit-code 0 --stack ${AWS::StackName} --resource Instance --region ${AWS::Region}
+          fp=$(tr -cd '0-9A-F' < /run/dependency-track-setup.fingerprint 2>/dev/null)
+          if [ "$rc" -eq 0 ] && [ "${!#fp}" -eq 64 ]; then
+            /opt/aws/bin/cfn-signal --exit-code 0 --id "${!fp}" --stack ${AWS::StackName} --resource Instance --region ${AWS::Region}
           else
+            [ "$rc" -eq 0 ] && echo fingerprint > /run/dependency-track-setup.failure
             step=$(head -c 40 /run/dependency-track-setup.failure 2>/dev/null | tr -cd 'a-z0-9-')
             # No shell access: the serial console gets the end of the setup output (never secrets).
             {
@@ -456,46 +335,6 @@ Resources:
             /opt/aws/bin/cfn-signal --exit-code 1 --id "failed-${!step:-cfn-init}" --stack ${AWS::StackName} --resource Instance --region ${AWS::Region}
           fi
 
-  # --- Expiry safety net: stop (not terminate) the instance at ExpiresAt ---------------------------
-
-  StopScheduleRole:
-    Type: AWS::IAM::Role
-    Properties:
-      Description: !Sub "Stops the Dependency-Track test instance ${EnvName} at its expiry time"
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal: { Service: scheduler.amazonaws.com }
-            Action: sts:AssumeRole
-            Condition:
-              StringEquals:
-                aws:SourceAccount: !Ref AWS::AccountId
-      Policies:
-        - PolicyName: stop-instance
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: ec2:StopInstances
-                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}"
-
-  ExpiryStopSchedule:
-    Type: AWS::Scheduler::Schedule
-    Properties:
-      Description: !Sub "Stops dt-test-${EnvName} at its expiry time (${ExpiresAt}); the schedule is kept after it runs"
-      ScheduleExpression: !Sub
-        - at(${At})
-        - At: !Select [0, !Split ["Z", !Ref ExpiresAt]]
-      ScheduleExpressionTimezone: UTC
-      FlexibleTimeWindow:
-        Mode: "OFF"
-      State: ENABLED
-      Target:
-        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:ec2:stopInstances"
-        RoleArn: !GetAtt StopScheduleRole.Arn
-        Input: !Sub '{"InstanceIds":["${Instance}"]}'
-
 Outputs:
   Url:
     Description: Dependency-Track (accept the self-signed certificate after comparing its fingerprint)
@@ -503,27 +342,10 @@ Outputs:
   PublicIp:
     Value: !GetAtt ElasticIp.PublicIp
   ExpiresAt:
-    Description: The instance is stopped at this time (UTC); delete the stack to remove everything
+    Description: The instance stops itself at this time (UTC); delete the stack to remove everything
     Value: !Ref ExpiresAt
   InstanceId:
     Value: !Ref Instance
-  AdminPasswordSecretArn:
-    Description: Password of the break-glass user "admin"
-    Value: !Ref AdminPasswordSecret
-  UserPasswordsSecretArn:
-    Description: Initial passwords of the LocalUsers (JSON map)
-    Value: !Ref UserPasswordsSecret
-  CiApiKeySecretArn:
-    Condition: CreateCi
-    Description: API key of team "ci" for BOM uploads
-    Value: !Ref CiApiKeySecret
-  TlsCertParameterName:
-    Value: !Ref TlsCertParameter
-  TlsFingerprintParameterName:
-    Value: !Ref TlsFingerprintParameter
-  GetAdminPasswordCommand:
-    Value: !Sub "aws secretsmanager get-secret-value --region ${AWS::Region} --secret-id ${AdminPasswordSecret} --query SecretString --output text"
-  GetCertificateCommand:
-    Value: !Sub "aws ssm get-parameter --region ${AWS::Region} --name ${TlsCertParameter} --query Parameter.Value --output text > ${EnvName}.pem"
-  GetFingerprintCommand:
-    Value: !Sub "aws ssm get-parameter --region ${AWS::Region} --name ${TlsFingerprintParameter} --query Parameter.Value --output text"
+  SecurityGroupId:
+    Description: ./dt compares its inbound rules with AllowedCidrs
+    Value: !GetAtt SecurityGroup.GroupId
