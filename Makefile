@@ -13,7 +13,6 @@
 #   DEBUG=1        keep a failed stack for inspection (--disable-rollback)
 #   OWNER          value of the owner tag (default: $USER)
 #   NAME           username for `make user`
-#   TAIL, SERVICE  for `make logs` (lines per container; apiserver, frontend, postgres or caddy)
 #   REGION         AWS region (default eu-central-1); credentials come from the usual AWS CLI settings
 
 REGION ?= eu-central-1
@@ -23,12 +22,12 @@ CFN_LINT ?= cfn-lint
 CHECKOV ?= checkov
 SHELLCHECK ?= shellcheck
 
-export REGION ENV TTL CIDRS USERS CI_KEY INSTANCE_TYPE VOLUME_GB PARAMS DEBUG OWNER NAME TAIL SERVICE DRY_RUN GRACE_HOURS
+export REGION ENV TTL CIDRS USERS CI_KEY INSTANCE_TYPE VOLUME_GB PARAMS DEBUG OWNER NAME DRY_RUN GRACE_HOURS
 
 DT := scripts/dt.sh
 
 .DEFAULT_GOAL := help
-.PHONY: help up preview down list info cert admin user ci-key shell logs destroy-expired build lint
+.PHONY: help up preview down list info cert admin user ci-key console destroy-expired build lint
 
 help:
 	@echo "Environments (one CloudFormation stack each):"
@@ -43,8 +42,8 @@ help:
 	@echo "  make admin ENV=x            password of the break-glass user admin"
 	@echo "  make user ENV=x NAME=u      initial password of a tester"
 	@echo "  make ci-key ENV=x           API key of team ci"
-	@echo "  make shell ENV=x            shell on the instance (Session Manager)"
-	@echo "  make logs ENV=x [SERVICE=apiserver] [TAIL=100]"
+	@echo "Debugging (there is no shell access to the instance):"
+	@echo "  make console ENV=x          serial console output: boot, cloud-init, end of a failed setup"
 	@echo "Maintenance:"
 	@echo "  make destroy-expired [DRY_RUN=1]   delete all stacks past their expires-at tag"
 	@echo "  make build                  embed files/ into template.yaml"
@@ -77,11 +76,8 @@ user:
 ci-key:
 	@$(DT) ci-key
 
-shell:
-	@$(DT) shell
-
-logs:
-	@$(DT) logs
+console:
+	@$(DT) console
 
 destroy-expired:
 	@scripts/destroy-expired.sh

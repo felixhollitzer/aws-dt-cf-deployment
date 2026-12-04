@@ -18,7 +18,7 @@ cd aws-dt-cf-deployment && make up ENV=alice CIDRS=203.0.113.0/24
 
 ## 1. What this deploys
 
-![Architecture: clients in the allowed ranges reach the Elastic IP on TCP 443; inside a VPC with one public subnet, one EC2 instance runs Caddy, the Dependency-Track frontend and API server, and PostgreSQL; Secrets Manager, SSM Parameter Store, EventBridge Scheduler, Systems Manager and IAM sit beside it; one CloudFormation stack creates and deletes it all](docs/images/architecture.svg)
+![Architecture: clients in the allowed ranges reach the Elastic IP on TCP 443; inside a VPC with one public subnet, one EC2 instance runs Caddy, the Dependency-Track frontend and API server, and PostgreSQL; Secrets Manager, SSM Parameter Store, EventBridge Scheduler and IAM sit beside it; there is no SSH or Systems Manager access; one CloudFormation stack creates and deletes it all](docs/images/architecture.svg)
 
 Per environment (`template.yaml`):
 
@@ -27,6 +27,7 @@ Per environment (`template.yaml`):
 - **Security group:** inbound **TCP 443 only**, one rule per allowed range. No port 80 and no SSH.
 - **Elastic IP:** it exists before the instance boots, so the setup knows its address.
 - **One EC2 instance:** Graviton `t4g.large`, Amazon Linux 2023, encrypted gp3 root volume, IMDSv2 only.
+  Nobody can log in: no SSH, no key pair, and the setup removes the preinstalled SSM Agent.
   Docker Compose runs four containers on it:
   - **Caddy** terminates TLS on 443 with a self-signed certificate for the Elastic IP. It sends
     `/api/*` to the API server and everything else to the frontend.
@@ -36,8 +37,8 @@ Per environment (`template.yaml`):
 - **Secrets Manager:** `admin-password` (generated), `user-passwords` and `ci-api-key` (written by the instance).
 - **SSM parameters** (`String`, not secret): `/dt-test/<env>/tls-cert` and `/dt-test/<env>/tls-fingerprint`.
 - **EventBridge Scheduler:** stops (does not delete) the instance at `ExpiresAt`, as a safety net.
-- **IAM:** an instance role (Session Manager, plus this stack's secrets and parameters only) and a
-  scheduler role that may only stop this instance.
+- **IAM:** an instance role limited to this stack's secrets and certificate parameters (no Systems
+  Manager permissions) and a scheduler role that may only stop this instance.
 
 ### Inside the instance
 
@@ -70,7 +71,6 @@ flowchart LR
     ssm["SSM parameters<br/>tls-cert, tls-fingerprint"]
     sched["EventBridge Scheduler<br/>stops the instance at ExpiresAt"]
   end
-  smgr["Session Manager<br/>make shell, make logs"]
   client -- "https://elastic-ip" --> eip --> caddy
   caddy -- "/api/*" --> api
   caddy -- "everything else" --> fe
@@ -78,23 +78,20 @@ flowchart LR
   setup -. "reads and writes" .-> sm
   setup -. "publishes certificate" .-> ssm
   sched -. "ec2:StopInstances" .-> ec2
-  smgr -. "shell and logs, no SSH" .-> ec2
 ```
 
 </details>
 
 ## 2. Prerequisites
 
-- **AWS CLI v2** and the
-  [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
-  (needed for `make shell`).
+- **AWS CLI v2.**
 - **GNU make** (3.81 or later), **bash** (3.2 or later) and `openssl`. `openssl` is optional: `make cert`
   uses it to check the fingerprint. `jq` is optional too.
 - **AWS credentials** for `eu-central-1` (profile, SSO or environment variables, as usual for the AWS
   CLI) that may manage CloudFormation stacks (including change sets and the `AWS::LanguageExtensions`
   transform), EC2 (VPC, subnet, internet gateway, route table, security group, network interface,
-  Elastic IP, instances), IAM roles and instance profiles (`CAPABILITY_IAM`; no named IAM resources),
-  Secrets Manager, SSM (parameters, Session Manager, Run Command) and EventBridge Scheduler.
+  Elastic IP, instances and their console output), IAM roles and instance profiles (`CAPABILITY_IAM`;
+  no named IAM resources), Secrets Manager, SSM Parameter Store and EventBridge Scheduler.
 - **The IP ranges to allow:** the public egress addresses of the testers (office, VPN) and of the
   CI runners that upload BOMs, as IPv4 CIDRs.
 - **Quotas:** every environment uses one VPC, one internet gateway and one Elastic IP. The default
@@ -174,8 +171,11 @@ The private key is created on the instance and never leaves it.
 - **CI** must upload from inside the allowed ranges: self-hosted runners, or runners with fixed
   egress IPs. Shared cloud runners with changing addresses do not work, and opening the environment
   to them is not the intended use.
-- **Administration** goes through AWS Systems Manager Session Manager (`make shell`, `make logs`),
-  authorised by your AWS credentials. There are no SSH keys.
+- **No access to the instance:** no SSH (no port, no key pair) and no AWS Systems Manager. The
+  instance role has no Systems Manager permissions, and the setup removes the SSM Agent that Amazon
+  Linux 2023 ships with, so Session Manager and Run Command cannot reach it even where the account
+  has Default Host Management Configuration turned on. Administration happens in Dependency-Track
+  itself, as `admin`; debugging uses the stack events and the serial console (see Troubleshooting).
 - **Accounts are local only**; there is no OIDC or LDAP. The setup creates:
   - **`admin`**: a break-glass account whose password is generated in Secrets Manager
     (`make admin`). Use it for emergencies and administration only.
@@ -216,8 +216,8 @@ Stack tags, propagated to the resources: `project=dependency-track-test`, `envir
 `owner` (`OWNER=`, default `$USER`), `managed-by=cloudformation`, `expires-at=<ExpiresAt>`.
 
 Other make variables: `DEBUG=1` (keep a failed stack, `--disable-rollback`), `REGION`
-(default `eu-central-1`), `NAME` (`make user`), `SERVICE` and `TAIL` (`make logs`),
-`DRY_RUN=1` and `GRACE_HOURS` (`make destroy-expired`).
+(default `eu-central-1`), `NAME` (`make user`), `DRY_RUN=1` and `GRACE_HOURS`
+(`make destroy-expired`).
 
 ## 7. Limits
 
@@ -233,6 +233,9 @@ Other make variables: `DEBUG=1` (keep a failed stack, `--disable-rollback`), `RE
   here. Other sources (OSV, GitHub Advisories) are off by default and can be enabled in the
   administration settings.
 - **A failed setup rolls the whole stack back** unless you use `DEBUG=1` (see Troubleshooting).
+- **Nobody can log in to the instance.** Container logs, the database and the files on the instance
+  are out of reach. A running environment is used and administered through Dependency-Track only;
+  one that misbehaves is replaced, not repaired.
 - **Expiry stops, it does not delete.** At `ExpiresAt` the schedule stops the instance. Disk, IP and
   secrets keep costing until `make down` (or `make destroy-expired`). Run `make up` again to
   extend the TTL; it also starts a stopped instance. The certificate stays valid until the original
@@ -285,20 +288,25 @@ stays above the baseline for long (for example during large BOM imports); use `t
 
 ### Troubleshooting
 
-- `make logs ENV=alice [SERVICE=apiserver] [TAIL=100]` shows the container logs through SSM Run Command
-  (the newest 23,500 characters). `make shell ENV=alice` opens a root-capable shell. On the instance:
-  - `sudo docker compose --project-directory /opt/dependency-track ps` and `... logs -f apiserver`
-  - Setup logs: `/var/log/cfn-init-cmd.log` (the setup scripts' output), `/var/log/cfn-init.log` and
-    `/var/log/cloud-init-output.log`.
-  - Files: `/opt/dependency-track/` (Compose file, Caddyfile, scripts, `.env`) and
-    `/var/lib/dependency-track/` (`postgres/`, `apiserver/` with the KEK and file storage, `tls/`, `secrets/`).
-- **Failed setup:** the instance signals failure with the unique ID `failed-<step>`, for example
-  `failed-start-containers` or `failed-accounts-users`. `make up` prints the failure events and the
-  `DT-SETUP-FAILED step=...` line from the serial console. Without `DEBUG=1` the stack rolls back, and
-  `make down` removes the leftover `ROLLBACK_COMPLETE` stack. With `DEBUG=1` the instance is kept for
-  `make shell` and `make logs`; delete it with `make down` afterwards.
-- The setup can be repeated on the instance: `sudo /opt/dependency-track/bootstrap.sh` is idempotent
-  (but it does not signal CloudFormation again).
+There is no shell on the instance and no way to read container logs (see Access model). What is left
+are the stack events and the instance's serial console:
+
+- **Stack events:** a failed setup signals failure with the unique ID `failed-<step>`, for example
+  `failed-start-containers` or `failed-accounts-users`. `make up` prints the failure events.
+- **Serial console:** a failed setup writes `DT-SETUP-FAILED step=...` and the last 40 lines of its
+  own output (`DT-SETUP-LOG ...`) to the serial console. When the containers were already starting,
+  those lines include each container's state, for example `apiserver  Exited (1)` or
+  `Up 3 minutes (unhealthy)`. `make up` prints these lines after a failure, and
+  `make console ENV=alice` shows the whole console output (boot, cloud-init and these lines). The
+  setup prints no secret values; container logs are not copied to the console because they can
+  contain data.
+- **Keep the failed instance:** without `DEBUG=1` the stack rolls back and deletes the instance;
+  `make down` then removes the leftover `ROLLBACK_COMPLETE` stack. With `DEBUG=1` the stack and the
+  instance stay, so `make console` keeps working; delete them with `make down` afterwards.
+- **After a successful setup**, check from inside an allowed range that the API answers:
+  `curl --cacert certs/alice.pem https://<elastic-ip>/api/version`. Anything beyond that is visible
+  only in Dependency-Track itself, as `admin`. A broken environment is replaced: `make down`, then
+  `make up`.
 
 ### Deletion
 
@@ -366,9 +374,14 @@ Open points, marked `TODO(verify)` where they occur:
 2. **Root device name** of the AL2023 ARM64 AMI (`/dev/xvda` in `BlockDeviceMappings`). Check with
    `aws ec2 describe-images --region eu-central-1 --image-ids $(aws ssm get-parameter --region eu-central-1 --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64 --query Parameter.Value --output text) --query 'Images[0].RootDeviceName'`.
 3. **Failure code in stack events:** that the stack events show the signal's unique ID
-   (`failed-<step>`) in the status reason of `Instance`.
+   (`failed-<step>`) in the status reason of `Instance`, and that the `DT-SETUP-...` lines reach
+   `make console`.
 4. **`t4g` in the first Availability Zone** of the account (`!Select [0, !GetAZs ""]`). Check with
    `aws ec2 describe-instance-type-offerings --region eu-central-1 --location-type availability-zone --filters Name=instance-type,Values=t4g.large,t4g.xlarge`.
 5. **`PinnedAmiId` on updates:** that switching `ImageId` from `LatestAmiId` to the same AMI through
    `PinnedAmiId` leaves the instance untouched. `make preview ENV=<env>` on an existing environment
    should not list `Instance` with replacement.
+6. **No Systems Manager registration:** that the setup finds the AMI's SSM Agent as the RPM
+   `amazon-ssm-agent` and removes it, so the instance never becomes a managed node. Check with
+   `aws ssm describe-instance-information --region eu-central-1 --filters Key=InstanceIds,Values=<instance-id>`,
+   which should return an empty list.

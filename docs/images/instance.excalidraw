@@ -1,7 +1,7 @@
 {
   "type": "excalidraw",
   "version": 2,
-  "source": "http://127.0.0.1:32831",
+  "source": "http://127.0.0.1:39447",
   "elements": [
     {
       "id": "box-1",
@@ -24,17 +24,17 @@
       "roundness": {
         "type": 3
       },
-      "seed": 365999623,
+      "seed": 655712636,
       "version": 2,
-      "versionNonce": 1187313033,
+      "versionNonce": 61093572,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "FxxClFAb3YsNfhvpG6b_C"
+          "id": "AWU807eojZ9K3vyZzOYOZ"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -57,12 +57,12 @@
       "frameId": null,
       "index": "a1",
       "roundness": null,
-      "seed": 1967313385,
+      "seed": 143164484,
       "version": 2,
-      "versionNonce": 743818119,
+      "versionNonce": 552765308,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -85,12 +85,12 @@
       "frameId": null,
       "index": "a2",
       "roundness": null,
-      "seed": 310009127,
+      "seed": 90427900,
       "version": 2,
-      "versionNonce": 1065311337,
+      "versionNonce": 49856068,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "text": "EC2 instance: Amazon Linux 2023 (arm64), IMDSv2 with hop limit 1",
@@ -122,12 +122,12 @@
       "frameId": null,
       "index": "a3",
       "roundness": null,
-      "seed": 784510153,
+      "seed": 1358388164,
       "version": 2,
-      "versionNonce": 113319,
+      "versionNonce": 1420572668,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -150,12 +150,12 @@
       "frameId": null,
       "index": "a4",
       "roundness": null,
-      "seed": 362946631,
+      "seed": 1636840060,
       "version": 2,
-      "versionNonce": 1175054153,
+      "versionNonce": 1162892740,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "text": "Docker Compose project \"dependency-track\"",
@@ -187,12 +187,12 @@
       "frameId": null,
       "index": "a5",
       "roundness": null,
-      "seed": 625224617,
+      "seed": 1688159044,
       "version": 2,
-      "versionNonce": 1700908487,
+      "versionNonce": 920377468,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -215,12 +215,12 @@
       "frameId": null,
       "index": "a6",
       "roundness": null,
-      "seed": 1629781863,
+      "seed": 710705916,
       "version": 2,
-      "versionNonce": 1958745641,
+      "versionNonce": 399048004,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "text": "network \"web\"",
@@ -252,12 +252,12 @@
       "frameId": null,
       "index": "a7",
       "roundness": null,
-      "seed": 284348041,
+      "seed": 433994436,
       "version": 2,
-      "versionNonce": 1200782567,
+      "versionNonce": 1665362172,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -280,12 +280,12 @@
       "frameId": null,
       "index": "a8",
       "roundness": null,
-      "seed": 1196292743,
+      "seed": 642433916,
       "version": 2,
-      "versionNonce": 244148489,
+      "versionNonce": 1942009028,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "text": "network \"db\" (internal, no internet)",
@@ -319,17 +319,17 @@
       "roundness": {
         "type": 3
       },
-      "seed": 411702633,
+      "seed": 1263682116,
       "version": 2,
-      "versionNonce": 2048935943,
+      "versionNonce": 761588092,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "SsrAjwMn9uW38ojssDjTA"
+          "id": "Mif79gpd5JsBrHiggzY_b"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -354,17 +354,17 @@
       "roundness": {
         "type": 3
       },
-      "seed": 484118951,
+      "seed": 2073883644,
       "version": 2,
-      "versionNonce": 1827495913,
+      "versionNonce": 1993702468,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "XhZGc5O6OKeAUzpAunY6t"
+          "id": "0qP4E0HZ2llGiB6mkHpug"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -389,17 +389,17 @@
       "roundness": {
         "type": 3
       },
-      "seed": 2136309833,
+      "seed": 1339644356,
       "version": 2,
-      "versionNonce": 721923879,
+      "versionNonce": 679631356,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "nXTSNViGLPmV-V6AxVS8C"
+          "id": "BfB5FNbP__II9mtaQAn-z"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -424,17 +424,17 @@
       "roundness": {
         "type": 3
       },
-      "seed": 1794655431,
+      "seed": 945099900,
       "version": 2,
-      "versionNonce": 770407113,
+      "versionNonce": 1524978628,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "gth8hZQMLrsD6ptpDZ9mZ"
+          "id": "IX4KEBjAHEFYAAzT-UEnM"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -457,12 +457,12 @@
       "frameId": null,
       "index": "aD",
       "roundness": null,
-      "seed": 321949481,
+      "seed": 1922138436,
       "version": 2,
-      "versionNonce": 347419207,
+      "versionNonce": 798866044,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "points": [
@@ -501,17 +501,17 @@
       "frameId": null,
       "index": "aE",
       "roundness": null,
-      "seed": 1631720423,
+      "seed": 1513432316,
       "version": 2,
-      "versionNonce": 572733865,
+      "versionNonce": 1846426436,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "8CMxaTREsR_qdg2Nj72Y3"
+          "id": "eHoRGdd1MNVqWOVpzktan"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "points": [
@@ -550,17 +550,17 @@
       "frameId": null,
       "index": "aF",
       "roundness": null,
-      "seed": 1518780937,
+      "seed": 1792587972,
       "version": 2,
-      "versionNonce": 1879396711,
+      "versionNonce": 1836649212,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "TZA5N0TOvf31Sq8wUmDyX"
+          "id": "kdqtNUOBnPwC3Rk-6WawY"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "points": [
@@ -599,17 +599,17 @@
       "frameId": null,
       "index": "aG",
       "roundness": null,
-      "seed": 130350855,
+      "seed": 1455367548,
       "version": 2,
-      "versionNonce": 2059410569,
+      "versionNonce": 179188420,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "tzS2xdvCTqkYZwno3Ouo-"
+          "id": "qtMhqAbctrvJ-bUaVeDbQ"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "points": [
@@ -650,17 +650,17 @@
       "roundness": {
         "type": 3
       },
-      "seed": 39033065,
+      "seed": 1414332484,
       "version": 2,
-      "versionNonce": 642026631,
+      "versionNonce": 1687571324,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "yoVIu6Bimr6liTzwPtDRh"
+          "id": "zoRU5Wvl5X1nUkLIZtPZQ"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -685,17 +685,17 @@
       "roundness": {
         "type": 3
       },
-      "seed": 821921319,
+      "seed": 590681596,
       "version": 2,
-      "versionNonce": 930980713,
+      "versionNonce": 258161220,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "MS95vLniTXEtGRHQ-tRrl"
+          "id": "TCPjnnLnNTjwRaF2wPf1U"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -718,12 +718,12 @@
       "frameId": null,
       "index": "aJ",
       "roundness": null,
-      "seed": 203592649,
+      "seed": 650926020,
       "version": 2,
-      "versionNonce": 1127179175,
+      "versionNonce": 2000124924,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "points": [
@@ -762,12 +762,12 @@
       "frameId": null,
       "index": "aK",
       "roundness": null,
-      "seed": 735586631,
+      "seed": 1016657532,
       "version": 2,
-      "versionNonce": 1420250697,
+      "versionNonce": 1460359620,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false,
       "text": "bind\nmounts",
@@ -801,17 +801,17 @@
       "roundness": {
         "type": 3
       },
-      "seed": 1007628969,
+      "seed": 779403076,
       "version": 2,
-      "versionNonce": 653416135,
+      "versionNonce": 1868471420,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "zJOfMuYJ4VX7QGKFFHvbx"
+          "id": "byuShzbHM6UX2XVICauga"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
@@ -836,22 +836,22 @@
       "roundness": {
         "type": 3
       },
-      "seed": 900819047,
+      "seed": 799852284,
       "version": 2,
-      "versionNonce": 957914409,
+      "versionNonce": 818182468,
       "isDeleted": false,
       "boundElements": [
         {
           "type": "text",
-          "id": "KjbJTmaTjkAjxofLmch8L"
+          "id": "knvvzXaTqR6LGwrYL96bV"
         }
       ],
-      "updated": 1796389542723,
+      "updated": 1796390305022,
       "link": null,
       "locked": false
     },
     {
-      "id": "FxxClFAb3YsNfhvpG6b_C",
+      "id": "AWU807eojZ9K3vyZzOYOZ",
       "type": "text",
       "x": 46.396484375,
       "y": 265,
@@ -869,12 +869,12 @@
       "frameId": null,
       "index": "aN",
       "roundness": null,
-      "seed": 2016011751,
+      "seed": 114142460,
       "version": 3,
-      "versionNonce": 973218663,
+      "versionNonce": 579179260,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "Elastic IP\nTCP 443",
@@ -888,7 +888,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "SsrAjwMn9uW38ojssDjTA",
+      "id": "Mif79gpd5JsBrHiggzY_b",
       "type": "text",
       "x": 348.25439453125,
       "y": 238.75,
@@ -906,12 +906,12 @@
       "frameId": null,
       "index": "aO",
       "roundness": null,
-      "seed": 1440911623,
+      "seed": 1862708604,
       "version": 3,
-      "versionNonce": 2033281673,
+      "versionNonce": 1619929796,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "Caddy\n:443, the only\npublished port",
@@ -925,7 +925,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "XhZGc5O6OKeAUzpAunY6t",
+      "id": "0qP4E0HZ2llGiB6mkHpug",
       "type": "text",
       "x": 671.7490234375,
       "y": 160,
@@ -943,12 +943,12 @@
       "frameId": null,
       "index": "aP",
       "roundness": null,
-      "seed": 1234753575,
+      "seed": 1498127868,
       "version": 3,
-      "versionNonce": 2094472839,
+      "versionNonce": 1456591740,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "frontend\nnginx :8080",
@@ -962,7 +962,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "nXTSNViGLPmV-V6AxVS8C",
+      "id": "BfB5FNbP__II9mtaQAn-z",
       "type": "text",
       "x": 634.52734375,
       "y": 288.75,
@@ -980,12 +980,12 @@
       "frameId": null,
       "index": "aQ",
       "roundness": null,
-      "seed": 2033793863,
+      "seed": 2124316284,
       "version": 3,
-      "versionNonce": 915747177,
+      "versionNonce": 377762372,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "API server\nREST :8080\nhealth :9000 (internal)",
@@ -999,7 +999,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "gth8hZQMLrsD6ptpDZ9mZ",
+      "id": "IX4KEBjAHEFYAAzT-UEnM",
       "type": "text",
       "x": 670.99755859375,
       "y": 485,
@@ -1017,12 +1017,12 @@
       "frameId": null,
       "index": "aR",
       "roundness": null,
-      "seed": 421542503,
+      "seed": 666980092,
       "version": 3,
-      "versionNonce": 228570535,
+      "versionNonce": 683803644,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "PostgreSQL\n:5432",
@@ -1036,7 +1036,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "8CMxaTREsR_qdg2Nj72Y3",
+      "id": "eHoRGdd1MNVqWOVpzktan",
       "type": "text",
       "x": 520.7890625,
       "y": 200,
@@ -1054,12 +1054,12 @@
       "frameId": null,
       "index": "aS",
       "roundness": null,
-      "seed": 505042311,
+      "seed": 892735356,
       "version": 3,
-      "versionNonce": 1704795209,
+      "versionNonce": 1062029764,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "everything\nelse",
@@ -1073,7 +1073,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "TZA5N0TOvf31Sq8wUmDyX",
+      "id": "kdqtNUOBnPwC3Rk-6WawY",
       "type": "text",
       "x": 536.78125,
       "y": 300,
@@ -1091,12 +1091,12 @@
       "frameId": null,
       "index": "aT",
       "roundness": null,
-      "seed": 795085991,
+      "seed": 658423804,
       "version": 3,
-      "versionNonce": 596142279,
+      "versionNonce": 509092988,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "/api/*",
@@ -1110,7 +1110,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "tzS2xdvCTqkYZwno3Ouo-",
+      "id": "qtMhqAbctrvJ-bUaVeDbQ",
       "type": "text",
       "x": 695.4375,
       "y": 407.5,
@@ -1128,12 +1128,12 @@
       "frameId": null,
       "index": "aU",
       "roundness": null,
-      "seed": 1487527879,
+      "seed": 635265148,
       "version": 3,
-      "versionNonce": 103066409,
+      "versionNonce": 772239684,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "JDBC",
@@ -1147,7 +1147,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "yoVIu6Bimr6liTzwPtDRh",
+      "id": "zoRU5Wvl5X1nUkLIZtPZQ",
       "type": "text",
       "x": 965,
       "y": 92.5,
@@ -1165,12 +1165,12 @@
       "frameId": null,
       "index": "aV",
       "roundness": null,
-      "seed": 2080919271,
+      "seed": 148107516,
       "version": 3,
-      "versionNonce": 1546500071,
+      "versionNonce": 760624380,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "/opt/dependency-track\ndocker-compose.yml, Caddyfile,\n.env (image tags, sizes),\nbootstrap.sh, setup-accounts.sh",
@@ -1184,7 +1184,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "MS95vLniTXEtGRHQ-tRrl",
+      "id": "TCPjnnLnNTjwRaF2wPf1U",
       "type": "text",
       "x": 965,
       "y": 323.75,
@@ -1202,12 +1202,12 @@
       "frameId": null,
       "index": "aW",
       "roundness": null,
-      "seed": 67885575,
+      "seed": 1604612476,
       "version": 3,
-      "versionNonce": 278355465,
+      "versionNonce": 571517124,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "/var/lib/dependency-track\n(EBS gp3, encrypted)\n\npostgres/  database\napiserver/  KEK keyset,\n    file storage\ntls/  cert.pem, key.pem (0600)\nsecrets/  db-password (0400)\ncaddy/  Caddy state",
@@ -1221,7 +1221,7 @@
       "lineHeight": 1.25
     },
     {
-      "id": "zJOfMuYJ4VX7QGKFFHvbx",
+      "id": "byuShzbHM6UX2XVICauga",
       "type": "text",
       "x": 255,
       "y": 665,
@@ -1239,12 +1239,12 @@
       "frameId": null,
       "index": "aX",
       "roundness": null,
-      "seed": 1437663527,
+      "seed": 2039538172,
       "version": 3,
-      "versionNonce": 1838949127,
+      "versionNonce": 1128150396,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
       "text": "First boot (user data, cfn-init): bootstrap.sh installs\nDocker and Compose, creates the DB password and the\ncertificate for the Elastic IP, starts the containers\nand runs setup-accounts.sh, then cfn-signal.",
@@ -1258,11 +1258,11 @@
       "lineHeight": 1.25
     },
     {
-      "id": "KjbJTmaTjkAjxofLmch8L",
+      "id": "knvvzXaTqR6LGwrYL96bV",
       "type": "text",
       "x": 965,
       "y": 665,
-      "width": 191.8916015625,
+      "width": 180.03515625,
       "height": 90,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -1276,21 +1276,21 @@
       "frameId": null,
       "index": "aY",
       "roundness": null,
-      "seed": 40125511,
+      "seed": 1838891644,
       "version": 3,
-      "versionNonce": 1676719337,
+      "versionNonce": 1057419332,
       "isDeleted": false,
       "boundElements": null,
-      "updated": 1796389542729,
+      "updated": 1796390305027,
       "link": null,
       "locked": false,
-      "text": "Instance role:\nSession Manager agent,\nits own secrets and\ncertificate parameters only",
+      "text": "Instance role: its own\nsecrets and certificate\nparameters only.\nNo SSH, no SSM Agent.",
       "fontSize": 18,
       "fontFamily": 5,
       "textAlign": "left",
       "verticalAlign": "middle",
       "containerId": "box-23",
-      "originalText": "Instance role:\nSession Manager agent,\nits own secrets and\ncertificate parameters only",
+      "originalText": "Instance role: its own\nsecrets and certificate\nparameters only.\nNo SSH, no SSM Agent.",
       "autoResize": true,
       "lineHeight": 1.25
     }

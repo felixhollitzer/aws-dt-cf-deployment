@@ -3,7 +3,8 @@
 #
 # Installed by cfn-init as /opt/dependency-track/bootstrap.sh and run once as root. The user data
 # then sends cfn-signal; on failure it sends the failed step from $FAILURE_FILE as the signal's
-# unique ID. Every step checks what already exists, so running the script again is safe.
+# unique ID and copies the end of this script's output to the serial console. Every step checks what
+# already exists, so running the script again is safe.
 # The script never prints secret values.
 #
 # Local testing without AWS: DT_STACK_ENV, DT_APP_DIR, DT_DATA_ROOT, HTTPS_PORT and
@@ -39,8 +40,11 @@ on_error() {
     printf '%s\n' "$CURRENT_STEP" >"$FAILURE_FILE" 2>/dev/null || true
   fi
   log "FAILED in step '$CURRENT_STEP' (exit code $rc)"
-  # Also on the serial console: aws ec2 get-console-output --latest --instance-id ...
-  { printf 'DT-SETUP-FAILED step=%s\n' "$CURRENT_STEP" >/dev/console; } 2>/dev/null || true
+  # Container states (no container logs: they can contain data values). The user data copies the
+  # end of this output to the serial console, the only debugging channel: there is no shell access.
+  if [[ "$CURRENT_STEP" =~ ^(start-containers|https-check|accounts)$ ]]; then
+    compose ps --all --format 'table {{.Service}}\t{{.Status}}' >&2 2>/dev/null || true
+  fi
   exit "$rc"
 }
 trap on_error ERR
@@ -71,9 +75,20 @@ load_config() {
 
 install_host_packages() {
   step packages
-  retry 5 15 dnf install -y docker jq openssl amazon-ssm-agent
+  # No remote access: the AMI ships SSM Agent, which could register the instance through Default Host
+  # Management Configuration even though the instance role has no Systems Manager permissions.
+  # TODO(verify): the AL2023 AMI ships it as the RPM amazon-ssm-agent (README, Verification notes).
+  if rpm -q amazon-ssm-agent >/dev/null 2>&1; then
+    retry 5 15 dnf remove -y amazon-ssm-agent
+  fi
+  # Also stops an agent installed some other way, and keeps it from coming back.
+  systemctl mask --now amazon-ssm-agent >/dev/null 2>&1 || true
+  if systemctl is-active --quiet amazon-ssm-agent; then
+    log "SSM Agent is still running"
+    return 1
+  fi
+  retry 5 15 dnf install -y docker jq openssl
   systemctl enable --now docker
-  systemctl enable --now amazon-ssm-agent
 }
 
 install_compose() {

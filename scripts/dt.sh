@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Implements the Makefile targets (see `make help`). Settings come from the environment; the Makefile
 # exports its variables: ENV, TTL, CIDRS, USERS, CI_KEY, INSTANCE_TYPE, VOLUME_GB, PARAMS, OWNER,
-# DEBUG, NAME, TAIL, SERVICE, REGION.
+# DEBUG, NAME, REGION.
 #
 # Nothing secret is written to disk: admin/user/ci-key print the value from Secrets Manager to stdout.
 # Works with bash 3.2 (macOS) and AWS CLI v2.
@@ -59,10 +59,16 @@ output() {
   printf '%s\n' "$value"
 }
 
-# instance_id: prints the instance ID of the stack.
+# instance_id: prints the instance ID of the stack. A failed creation has no outputs, so this falls
+# back to the stack's Instance resource.
 instance_id() {
   local id
   id=$(output InstanceId)
+  if [[ -z "$id" ]]; then
+    id=$(aws_ cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id Instance \
+      --query StackResourceDetail.PhysicalResourceId --output text 2>/dev/null || true)
+    [[ "$id" == None ]] && id=""
+  fi
   [[ -n "$id" ]] || die "$STACK has no instance (status $STATUS)"
   printf '%s\n' "$id"
 }
@@ -139,9 +145,11 @@ show_failure() {
   id=$(aws_ cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id Instance \
     --query StackResourceDetail.PhysicalResourceId --output text 2>/dev/null || true)
   if [[ -n "$id" && "$id" != None ]]; then
-    printf '\nSetup result on the serial console of %s:\n' "$id" >&2
+    printf '\nEnd of the setup output, from the serial console of %s:\n' "$id" >&2
     aws_ ec2 get-console-output --latest --instance-id "$id" --query Output --output text 2>/dev/null |
-      grep -E 'DT-SETUP-FAILED|dt-bootstrap: (FAILED|step:)' | tail -n 5 >&2 || echo "  (not available)" >&2
+      tr -d '\r' | grep -E 'DT-SETUP-(FAILED|LOG)' | sed -E 's/^.*DT-SETUP-LOG /  /; s/^.*(DT-SETUP-FAILED)/  \1/' |
+      tail -n 45 >&2 ||
+      echo "  (not available yet; see 'make console ENV=$ENV')" >&2
   fi
   cat >&2 <<EOF
 
@@ -149,9 +157,9 @@ A failed setup shows up as a FAILURE signal on "Instance" with the unique ID fai
 EOF
   if [[ "${DEBUG:-0}" == 1 ]]; then
     cat >&2 <<EOF
-DEBUG=1: the stack was not rolled back. Look around, then delete it:
-  make shell ENV=$ENV     then: sudo tail -n 100 /var/log/cfn-init-cmd.log /var/log/cloud-init-output.log
-  make logs ENV=$ENV
+DEBUG=1: the stack was not rolled back. There is no shell access; the full serial console output
+(boot, cloud-init, the end of the setup output) is the only view into the instance:
+  make console ENV=$ENV
   make down ENV=$ENV
 EOF
   else
@@ -418,39 +426,13 @@ cmd_ci_key() {
   printf '%s\n' "$key"
 }
 
-cmd_shell() {
-  need_env shell
+cmd_console() {
+  need_env console
   require_stack
   local id
   id=$(instance_id)
-  echo "Session Manager shell on $id. Dependency-Track lives in /opt/dependency-track:" >&2
-  echo "  sudo docker compose --project-directory /opt/dependency-track logs -f apiserver" >&2
-  exec aws --region "$REGION" ssm start-session --target "$id"
-}
-
-cmd_logs() {
-  need_env logs
-  local tail=${TAIL:-100} service=${SERVICE:-}
-  [[ "$tail" =~ ^[0-9]+$ ]] || die "TAIL must be a number"
-  case $service in
-    "" | apiserver | frontend | postgres | caddy) ;;
-    *) die "SERVICE must be one of apiserver, frontend, postgres, caddy" ;;
-  esac
-  require_stack
-  local id cid status
-  id=$(instance_id)
-  # Run Command returns at most 24,000 characters of output; keep the newest part.
-  local remote="cd /opt/dependency-track && docker compose logs --no-color --timestamps --tail $tail $service 2>&1 | tail -c 23500"
-  cid=$(aws_ ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
-    --comment "dt-test logs" --parameters "{\"commands\":[\"$remote\"]}" \
-    --query Command.CommandId --output text)
-  sleep 2
-  aws_ ssm wait command-executed --command-id "$cid" --instance-id "$id" 2>/dev/null || true
-  status=$(aws_ ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query Status --output text)
-  aws_ ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
-    --query StandardOutputContent --output text
-  [[ "$status" == Success ]] || die "command status $status (is the instance running? make info ENV=$ENV)"
-  echo "(last $tail lines per container; follow live with 'make shell ENV=$ENV')" >&2
+  # The newest console output (up to 64 KB); a failed setup adds its last lines as DT-SETUP-LOG.
+  aws_ ec2 get-console-output --latest --instance-id "$id" --query Output --output text | tr -d '\r'
 }
 
 main() {
@@ -465,9 +447,8 @@ main() {
     admin) cmd_admin ;;
     user) cmd_user ;;
     ci-key) cmd_ci_key ;;
-    shell) cmd_shell ;;
-    logs) cmd_logs ;;
-    *) die "usage: $0 up|preview|down|list|info|cert|admin|user|ci-key|shell|logs (use the Makefile)" ;;
+    console) cmd_console ;;
+    *) die "usage: $0 up|preview|down|list|info|cert|admin|user|ci-key|console (use the Makefile)" ;;
   esac
 }
 
